@@ -13,15 +13,27 @@
 </head>
 <body>
   <header class="top">
-    <div class="brand"><span>VOLCANO</span><h1>汉化工作台</h1></div>
-    <nav aria-label="工作区">
-      <button id="f12Tab" aria-pressed="true">F12 设置</button>
+    <div class="brand"><svg class="brand-icon" viewBox="0 0 40 40" aria-hidden="true"><rect x="0" y="0" width="40" height="40" rx="11" fill="currentColor"/><path d="M6 29 16 10l6 10 4-7 8 16H6Zm9 0 5-8 5 8" stroke="white" stroke-width="2" stroke-linejoin="round" fill="none"/></svg>
+      <div><span>VOLCANO</span><h1>汉化工作台</h1></div></div>
+    <nav class="primary-nav" aria-label="主导航">
+      <button id="homeNav" type="button" aria-current="page">首页</button>
+      <button id="translateNav" type="button">翻译中心</button>
+      <button id="updatesNav" type="button">检查更新</button>
+      <button id="tasksNav" type="button">任务中心</button>
+      <button id="resourcesNav" type="button">语言资源</button>
+      <button id="collabNav" type="button">协作管理</button>
+      <button id="settingsNav" type="button">设置</button>
+    </nav>
+    <nav class="legacy-nav" aria-label="兼容入口">
+      <button id="startTab" aria-expanded="true" aria-controls="startCards">任务看板</button>
       <button id="serverTab" aria-pressed="false">服务端文本</button>
+      <button id="directServer" type="button">连接 SPT 服务端</button>
+      <button id="pendingTab" type="button" hidden>审核玩家投稿</button>
+      <button id="f12Tab" aria-pressed="true">F12 设置</button>
       <details class="tool-menu" id="toolsMenu">
         <summary>更多</summary>
         <div class="tool-items">
-          <button id="directServer" type="button">连接 SPT 服务端</button>
-          <button id="reviewTab" aria-pressed="false">翻译更新检查</button>
+          <button id="reviewTab" aria-pressed="false">翻译更新</button>
           <button id="glossaryTab" aria-pressed="false">AI 翻译术语表</button>
           <button id="cfgTab" aria-pressed="false">离线 CFG</button>
           <button id="shutdown" hidden>停止本地网页服务</button>
@@ -30,10 +42,23 @@
     </nav>
   </header>
   <dialog id="directServerDialog" aria-labelledby="directServerTitle">
+    <div class="eyebrow">服主管理　/　直连</div>
     <h2 id="directServerTitle">连接 SPT 服务端</h2>
-    <label>服务端地址<input id="directAddress" type="url" maxlength="400" value="https://127.0.0.1:6969" spellcheck="false"></label>
-    <label id="directKeyField" hidden>管理员密钥<input id="directKey" type="password" maxlength="256" autocomplete="off" spellcheck="false"></label>
-    <label id="directCertificateField" class="checkbox"><input id="directLocalCertificate" type="checkbox" checked>接受本机 SPT 的自签名证书</label>
+    <section class="guide-card" id="directAddressStep" aria-labelledby="directAddressTitle">
+      <h3 id="directAddressTitle">1. 选择服务器</h3>
+      <p>服务端也在这台电脑上时，请用默认地址或 localhost。未启用 Fika 时，工作台会尝试自动授权。远程服务器请填写服主提供的 HTTPS 地址。</p>
+      <label>服务端地址<input id="directAddress" type="url" maxlength="400" value="https://127.0.0.1:6969" spellcheck="false"></label>
+      <label id="directCertificateField" class="checkbox"><input id="directLocalCertificate" type="checkbox" checked>接受本机 SPT 的自签名证书</label>
+    </section>
+    <div class="guide-summary" id="directAddressSummary" hidden><span id="directAddressValue"></span><button id="directEditAddress" type="button">修改地址</button></div>
+    <section class="guide-card" id="directKeyField" aria-labelledby="directKeyTitle" hidden>
+      <h3 id="directKeyTitle">2. 验证管理员权限</h3>
+      <label>服务端管理员密钥<input id="directKey" type="password" maxlength="256" autocomplete="off" spellcheck="false"></label>
+      <details><summary>去哪里找密钥？</summary>
+        <p>在运行 SPT 服务端的电脑上打开 <code>user/mods/Volcano-SimpleTranslator/workbench-admin.jsonc</code>，复制 <code>adminKey</code> 的值。首次启动 SimpleTranslatorCS 后会生成此文件。远程服务器由有权限的服主管理。</p>
+      </details>
+    </section>
+    <button id="directManualKey" type="button" hidden>手动填写管理员密钥</button>
     <p id="directStatus" role="status"></p>
     <div class="actions">
       <button id="directClose" type="button">关闭</button>
@@ -41,10 +66,36 @@
       <button id="directConnect" type="button" class="primary">连接</button>
     </div>
   </dialog>
+  <dialog id="pendingDialog" aria-labelledby="pendingTitle">
+    <div class="summary"><h2 id="pendingTitle">审核玩家投稿</h2><button id="pendingClose">关闭</button></div>
+    <p id="pendingDestination"></p>
+    <p id="pendingIndex" role="status" hidden></p>
+    <div class="pagination">
+      <button id="pendingPrev">上一页</button><span id="pendingCount"></span>
+      <button id="pendingNext">下一页</button><button id="pendingRefresh">刷新</button>
+    </div>
+    <div id="reviewBoard" class="board">
+      <section><h3>本页待审 <span id="readyCount"></span></h3><div id="readyCards"></div></section>
+      <section><h3>本页已过期 <span id="staleCount"></span></h3><div id="staleCards"></div></section>
+      <section><h3>本次处理回执 <span id="decisionCount"></span></h3><div id="decisionCards"></div></section>
+    </div>
+    <div id="pendingPanel" hidden>
+      <label>选择投稿<select id="pendingSelect"></select></label>
+      <p id="pendingMeta"></p>
+      <div class="candidate-pair">
+      <div><div class="row-meta">英文原文</div><pre id="pendingSource" class="editor-source"></pre></div>
+      <label>候选译文 · 可修改后批准<textarea id="pendingText" rows="5" maxlength="50000" spellcheck="false"></textarea></label>
+      </div>
+      <p id="pendingWarning" class="receipt"></p>
+      <div class="actions"><button id="pendingReject">拒绝</button><button class="primary" id="pendingApprove">批准并发布</button></div>
+    </div>
+    <p id="pendingStatus" class="receipt" role="status"></p>
+  </dialog>
   <dialog id="apiNotice" aria-labelledby="apiNoticeTitle">
+    <div class="eyebrow">使用付费服务前</div>
     <h2 id="apiNoticeTitle">API 自费与免责声明</h2>
     <p id="apiNoticeContext"></p>
-    <p>API 使用你提供的第三方账户与密钥，费用由你承担，以服务商账单为准。预计 Token 用量仅供参考。已送达的请求即使取消、超时或未获得可用译文，也可能计费。请仅提交你有权发送的内容。依法应由你或服务商承担的费用、损失及法律责任，作者不承担。依法不得免除的责任仍由责任方承担。</p>
+    <p id="apiNoticeText"></p>
     <div class="actions">
       <button id="apiNoticeCancel" type="button">取消</button>
       <button id="apiNoticeAccept" class="primary" type="button" disabled>同意（5 秒）</button>
@@ -52,16 +103,70 @@
     </div>
   </dialog>
   <main>
+    <section id="startCards" aria-labelledby="startTitle">
+      <div class="summary">
+        <div><div class="eyebrow">工作区概览</div><h2 id="startTitle">协作与批量翻译</h2>
+          <p id="boardConnection">连接 SPT 管理联机投稿，或导入快照跨页处理大批量文本。</p>
+        </div>
+        <button id="startHide">收起看板</button>
+      </div>
+      <div class="coverage-strip" aria-label="工作区概览指标">
+        <article><span>覆盖范围</span><strong id="homeCoverage">等待快照</strong><small>当前已载入的文本范围</small></article>
+        <article><span>未翻译</span><strong id="homeMissing">—</strong><small>可从翻译中心继续处理</small></article>
+        <article><span>来源变化</span><strong id="homeChanges">—</strong><small>上次检查后的新增或变更</small></article>
+        <article><span>失败项</span><strong id="homeFailures">—</strong><small>需要重试或人工核对</small></article>
+      </div>
+      <div class="start-grid board">
+        <article><h3>联机审核 <span id="boardAdmin">未连接</span></h3>
+          <p id="adminHint">服主可直接连接 SPT，无需启动游戏。核对投稿后批准或拒绝。</p>
+          <button id="startAdmin">连接服务端</button></article>
+        <article><h3>服务端批量翻译 <span id="boardServer">未载入</span></h3>
+          <p id="startGameHint">按来源和字段筛选，跨页选择物品、任务和商人文本。</p>
+          <button id="startGame">打开游戏文本</button></article>
+        <article><h3>插件设置 <span id="boardLocal">本机</span></h3>
+          <p id="startF12Hint">在 F12 刷新快照，批量处理插件开关、选项和说明。</p>
+          <button id="startSettings">用 AI 翻译设置</button></article>
+      </div>
+      <section class="recent-tasks" aria-labelledby="recentTasksTitle">
+        <div class="summary"><div><h3 id="recentTasksTitle">最近任务</h3><p id="recentTasksHint">最近的翻译和审核活动会显示在这里。</p></div><button id="recentTasksOpen" type="button">打开任务中心</button></div>
+        <div id="recentTaskList" class="recent-task-list"><span>暂无正在进行的任务</span></div>
+      </section>
+    </section>
+    <section id="tasksPanel" class="standalone-panel" hidden aria-labelledby="tasksTitle">
+      <div class="summary"><div><div class="eyebrow">任务中心　/　进行中</div><h2 id="tasksTitle">翻译任务</h2><p>集中查看当前草稿、跨页队列和失败项，继续上次未完成的工作。</p></div><button id="tasksContinue" type="button" class="primary">继续任务</button></div>
+      <div class="task-overview">
+        <article><span>跨页队列</span><strong id="tasksQueue">0</strong><small>等待翻译或校对的条目</small></article>
+        <article><span>当前草稿</span><strong id="tasksDraft">0</strong><small>尚未保存到游戏的修改</small></article>
+        <article><span>失败项</span><strong id="tasksFailed">0</strong><small>可以在翻译中心重试</small></article>
+      </div>
+      <div class="task-actions"><button id="tasksOpenApi" type="button">打开翻译中心</button><button id="tasksOpenReview" type="button">检查翻译更新</button><button id="tasksOpenServer" type="button">打开服务端文本</button></div>
+    </section>
+    <section id="collabPanel" class="standalone-panel" hidden aria-labelledby="collabTitle">
+      <div class="summary"><div><div class="eyebrow">协作管理　/　服务端与审核</div><h2 id="collabTitle">协作管理</h2><p>管理 SPT 服务端连接，审核玩家投稿，并确认发布范围。</p></div><button id="collabConnect" type="button" class="primary">连接 SPT 服务端</button></div>
+      <div class="collab-grid">
+        <article><h3>服务端游戏文本</h3><p id="collabServerStatus">尚未连接服务端。连接后可按来源批量翻译。</p><button id="collabServer" type="button">打开服务端文本</button></article>
+        <article><h3>玩家投稿审核</h3><p id="collabReviewStatus">需要服务端审核会话才能查看投稿。</p><button id="collabReview" type="button">打开审核</button></article>
+        <article><h3>发布安全</h3><p>发布前仍会保留来源校验、权限检查和草稿回执。</p><button id="collabSettings" type="button">查看服务端设置</button></article>
+      </div>
+    </section>
+    <section id="settingsPanel" class="standalone-panel" hidden aria-labelledby="settingsTitle">
+      <div class="summary"><div><div class="eyebrow">设置　/　运行环境</div><h2 id="settingsTitle">工作台设置</h2><p>选择 F12 插件设置、离线 CFG 或界面显示偏好。</p></div></div>
+      <div class="settings-grid">
+        <article><h3>F12 插件设置</h3><p>读取游戏快照，逐条编辑或使用 API 试译。</p><button id="settingsF12" type="button" class="primary">打开 F12 设置</button></article>
+        <article><h3>离线 CFG</h3><p>在不启动游戏时读取 BepInEx 配置并导出 JSONC。</p><button id="settingsCfg" type="button">打开离线 CFG</button></article>
+        <article><h3>显示偏好</h3><p>当前工作台会自动适配窄屏，并保留紧凑的双栏编辑布局。</p><button id="settingsAppearance" type="button">查看当前布局</button></article>
+      </div>
+    </section>
     <section id="cfgPanel" hidden aria-label="离线 CFG 汉化">
       <div class="summary">
         <div>
-          <h2>离线 CFG 汉化</h2>
+          <div class="eyebrow">离线工具　/　配置文件</div><h2>离线 CFG 汉化</h2>
           <p>选择一份 BepInEx CFG，译好后下载 JSONC。运行时文字和自绘控件请在 F12 补采。</p>
         </div>
       </div>
       <div class="workspace">
         <section class="catalog cfg-preview" aria-label="静态字段预览">
-          <div class="manager-bar cfg-file-row">
+          <h3 class="pane-title">01　读取配置</h3><div class="manager-bar cfg-file-row">
             <label>配置文件<input id="cfgFile" type="file" accept=".cfg"></label>
             <label>插件 GUID<input id="cfgGuid" maxlength="128" spellcheck="false"></label>
             <button id="cfgRead" disabled>重新读取</button>
@@ -76,7 +181,8 @@
           <div class="pagination" id="cfgPages" hidden><button id="cfgPrev">上一页</button><span id="cfgPage"></span><button id="cfgNext">下一页</button></div>
         </section>
         <aside class="controls" aria-label="离线 CFG 翻译与导出">
-          <h2>翻译与导出</h2>
+          <h3 class="pane-title">02　翻译与导出</h3>
+          <div class="cfg-counts"><div>已识别<strong id="cfgDetected">0</strong></div><div>已翻译<strong id="cfgDone">0</strong></div><div>待复核<strong id="cfgFailed">0</strong></div></div>
           <button id="cfgEnableApi" type="button">启用 API 翻译</button>
           <div id="cfgApiControls" hidden>
           <label>供应商<select id="cfgProvider"></select></label>
@@ -94,35 +200,49 @@
       </div>
     </section>
     <section id="glossaryPanel" class="catalog glossary-panel" hidden aria-label="AI 翻译术语表">
-      <h2>AI 翻译术语表</h2>
+      <div class="eyebrow">语言资源　/　本机</div><h2>AI 翻译术语表</h2>
       <p>网页 AI 翻译会参考命中的术语，游戏内 F12 也使用这份本机词表。</p>
+      <div class="lexicon">
+      <aside class="lexicon-options"><h3 class="pane-title">匹配设置</h3>
       <div class="manager-bar glossary-tools">
         <label class="checkbox"><input id="glossaryEnabled" type="checkbox">启用术语表</label>
         <label>字符上限<input id="glossaryChars" type="number" min="0" max="2000"></label>
         <label>条数上限<input id="glossaryLimit" type="number" min="0" max="64"></label>
-        <label>搜索<input id="glossarySearch" type="search" placeholder="原文或译名"></label>
       </div>
+      <details class="glossary-match" open><summary>预览命中术语</summary>
+        <label>待翻译原文<textarea id="glossaryProbe" rows="2" maxlength="4000"></textarea></label>
+        <button id="glossaryCheck">检查匹配</button><pre id="glossaryHits"></pre>
+      </details>
+      </aside>
+      <div class="lexicon-main">
+      <div class="glossary-tools"><label class="lexicon-search">搜索<input id="glossarySearch" type="search" placeholder="原文或译名"></label>
+      <button id="glossarySave">保存到本机</button></div>
       <div class="manager-bar glossary-tools">
         <button id="glossaryAdd">新增术语</button>
         <button id="glossaryPreset">使用塔科夫示例</button>
         <label class="file-button">导入 TSV<input id="glossaryImport" type="file" accept=".tsv,.txt"></label>
         <button id="glossaryExport">下载 TSV</button>
         <button id="glossaryReload">读取本机词表</button>
-        <button id="glossarySave">保存到本机</button>
       </div>
       <div class="table-wrap"><table class="glossary-table"><thead><tr><th>启用</th><th>英文或别名</th><th>指定译名</th><th>操作</th></tr></thead><tbody id="glossaryRows"></tbody></table></div>
       <div class="pagination"><button id="glossaryPrev">上一页</button><span id="glossaryPage"></span><button id="glossaryNext">下一页</button></div>
-      <details class="glossary-match"><summary>预览命中术语</summary>
-        <label>待翻译原文<textarea id="glossaryProbe" rows="2" maxlength="4000"></textarea></label>
-        <button id="glossaryCheck">检查匹配</button><pre id="glossaryHits"></pre>
-      </details>
+
+      </div></div>
       <p id="glossaryStatus" role="status"></p>
     </section>
     <p class="summary" id="serverNotice" role="status" hidden></p>
+    <button id="recheckServerDraft" hidden>核对旧草稿与最新目录</button>
     <div class="summary" id="translationSummary">
       <div><h2 id="title">F12 插件设置</h2><p id="sourceInfo">正在读取快照…</p></div>
       <p id="receipt" class="receipt" role="status"></p>
       <button id="reload" type="button">刷新快照与回执</button>
+    </div>
+    <div id="batchBoard" class="batch-board" hidden>
+      <div><span>跨页队列</span><strong id="queueCount"></strong></div>
+      <div><span>当前草稿</span><strong id="draftCount"></strong></div>
+      <div><span>本批上限</span><strong id="batchCount"></strong></div>
+      <button id="boardScope">查看范围</button>
+      <button id="boardDraft">校对草稿</button>
     </div>
     <div class="workspace" id="translationWorkspace">
       <section class="catalog" aria-label="原文和译文">
@@ -165,32 +285,51 @@
         <footer class="pagination"><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button></footer>
       </section>
       <aside class="controls" aria-label="翻译与草稿">
+        <div class="mode-heading"><h3 class="pane-title">翻译与校对</h3><span id="stepCounter"></span></div>
         <nav class="work-modes" aria-label="翻译模式">
-          <button id="manualMode" type="button" aria-pressed="true">精翻</button>
-          <button id="apiMode" type="button" aria-pressed="false">API 翻译</button>
+          <button id="manualMode" type="button" aria-pressed="true" title="自己逐条编辑、预览并保存译文">精翻</button>
+          <button id="apiMode" type="button" aria-pressed="false" title="勾选文本，使用自己的 AI 翻译平台，可先试译最多 5 条">API</button>
+          <button id="machineMode" type="button" aria-pressed="false" title="通过机器翻译平台的官方接口批量翻译">机翻</button>
         </nav>
-        <div id="taskBar" class="actions api-actions task-bar" hidden><button id="apiStop" class="api-stop" type="button">紧急停止</button><button id="translate" class="primary">开始翻译</button><button id="cancel" disabled>取消等待</button></div>
+        <input id="mode" type="hidden" value="ai">
+        <div id="taskBar" class="actions api-actions task-bar" hidden><button id="apiStop" class="api-stop" type="button">紧急停止 API</button><button id="translate" type="button" hidden>翻译本批</button><button id="cancel" disabled>取消等待</button></div>
         <p id="status" role="status" aria-live="polite"></p>
-        <div id="manualEditor">
-        <h2 id="editorTitle">译文编辑</h2>
+        <div class="guide" id="manualGuide">
+        <div class="guide-summary"><button id="manualScope" type="button" aria-controls="manualScopeBody">1. 定位原文</button><span id="manualScopeSummary"></span></div>
+        <section id="manualScopeBody" class="guide-card">
+            <p>自己改译文，可先在左侧点一条原文。想用 AI 批量翻译，选上方的“API”。</p>
+        </section>
+        <div class="guide-summary"><button id="manualEdit" type="button" aria-controls="manualEditor">2. 编辑与预览</button><span>逐条校对译文</span></div>
+        <section id="manualEditor" class="guide-card" hidden>
+        <h2 id="editorTitle">编辑译文</h2>
         <p id="editorEmpty">选择左侧文字开始编辑。</p>
         <div id="editor" hidden>
           <div id="editorFields" class="editor-fields" aria-label="当前设置字段"></div>
-          <pre id="editorSource" class="editor-source"></pre>
+          <div class="field-title">英文原文</div><pre id="editorSource" class="editor-source"></pre>
           <label>当前字段的译文<textarea id="editorText" rows="4" maxlength="4000" spellcheck="false"></textarea></label>
           <p id="editorEffective"></p>
         </div>
+        <button id="manualSave" class="primary" type="button">保存草稿</button>
+        </section>
+        <div class="guide-summary"><button id="manualResult" type="button" aria-controls="draftActions">3. 应用与核查</button><span id="manualResultSummary"></span></div>
         </div>
-        <p id="layerHelp"></p>
-        <div class="draft-stats"><strong id="counts">待保存 0 条</strong><button id="clear" hidden>清除选中</button></div>
-        <button id="save" class="primary">保存网页草稿</button>
-        <button id="directPublish" type="button" hidden>发布已保存草稿</button>
-        <p id="saveHelp"></p>
-        <details id="providerControls" open hidden>
-          <summary>接口翻译</summary>
-          <label>方式<select id="mode"><option value="ai">AI 翻译</option><option value="machine">机器翻译</option></select></label>
-          <label>供应商<select id="provider"></select></label>
-          <label>API 密钥<input id="key" type="password" maxlength="512" autocomplete="off" spellcheck="false"></label>
+        <div id="apiGuide" class="guide" hidden>
+          <div class="guide-summary"><button id="guideScope" type="button" aria-controls="guideScopeBody">1. 翻译内容</button><span id="guideScopeSummary"></span></div>
+          <section id="guideScopeBody" class="guide-card" hidden>
+            <p>首次使用可以只勾选几条原文。要处理更多文本，可先筛选来源，再跨页全选。</p>
+            <div class="actions"><button id="clear" type="button">清除选中</button><button id="guideNext" type="button" class="primary">继续设置翻译平台</button></div>
+            <details id="apiExchange"><summary>复制提示词与回填</summary>
+              <button id="promptBtn">生成选中项提示词</button>
+              <label>提示词<textarea id="exchangePrompt" readonly rows="3"></textarea></label>
+              <label>译文 JSON<textarea id="exchange" rows="3" maxlength="160000"></textarea></label>
+              <button id="import">回填到编辑区</button>
+            </details>
+          </section>
+          <div class="guide-summary"><button id="guideProvider" type="button" aria-controls="providerControls">2. 翻译平台</button><span id="guideProviderSummary"></span></div>
+          <section id="providerControls" class="guide-card" hidden>
+          <h3 class="pane-title">平台与凭据</h3><label>供应商<select id="provider"></select></label>
+          <label><span id="providerKeyLabel">翻译平台 API 密钥</span><input id="key" type="password" maxlength="512" autocomplete="off" spellcheck="false"></label>
+          <a id="providerKeyHelp" target="_blank" rel="noopener noreferrer" hidden>到供应商获取 API 密钥</a>
           <div id="aiMain"><label>模型</label><div class="model-control"><input id="model" list="modelList" maxlength="150" aria-label="模型" placeholder="可自行输入"><button id="modelRefresh" type="button">刷新</button></div>
             <datalist id="modelList"></datalist><p class="model-note" id="modelStatus" role="status"></p></div>
           <div id="machineFields" hidden>
@@ -198,7 +337,13 @@
             <label>区域<input id="region" maxlength="80"></label>
             <label>源语言代码<input id="sourceLanguage" maxlength="32" value="en"></label>
           </div>
-          <details><summary>请求参数</summary>
+          <button id="guideReview" type="button" class="primary">继续确认任务</button>
+          </section>
+          <div class="guide-summary"><button id="guideSend" type="button" aria-controls="guideSendBody">3. 确认任务</button><span id="guideSendSummary"></span></div>
+          <section id="guideSendBody" class="guide-card" hidden>
+          <h3 class="pane-title">请求与预算</h3><p id="guideBudget"></p>
+          <button id="guideFix" type="button" hidden></button>
+          <details><summary>高级设置</summary>
             <div class="parameters">
               <label>每批条数<input id="batch" type="number" min="1" max="30" value="10"></label>
               <label>超时（秒）<input id="timeout" type="number" min="5" max="90" value="40"></label>
@@ -206,26 +351,31 @@
             <div id="aiOptions">
               <div class="parameters">
                 <label>输入字符上限<input id="input" type="number" min="1000" max="30000" value="12000"></label>
-                <label>输出 Token 上限<input id="output" type="number" min="128" max="16384" value="4096"></label>
+                <label>输出 Token 上限<input id="output" type="number" min="256" max="16384" value="4096"></label>
                 <label>本批最多请求次数<input id="requests" type="number" min="1" max="30" value="12"></label>
                 <label>本批 Token 预算<input id="tokens" type="number" min="0" max="500000" value="120000"></label>
                 <label>请求间隔（毫秒）<input id="delay" type="number" min="0" max="5000" value="400"></label>
-                <label>临时错误重试<input id="retries" type="number" min="0" max="2" value="0"></label>
               </div>
               <label>推理强度<select id="reasoning"><option>off</option><option>default</option><option>low</option><option>medium</option><option>high</option></select></label>
               <label class="checkbox"><input id="json" type="checkbox" checked>请求 JSON 输出</label>
+              <p id="jsonPolicy" hidden>Claude 兼容接口自动省略 json_object，返回内容仍按 JSON 校验。</p>
               <label>附加提示词<textarea id="prompt" maxlength="1500" rows="2"></textarea></label>
               <p>每次点击翻译下一批分别计算预算。发送前预留输入和输出额度。填 0 使用默认预算。</p>
             </div>
           </details>
-          <p>每批最多 30 条，发送原文可能计费。</p>
-        </details>
-        <details id="apiExchange" hidden><summary>复制提示词与回填</summary>
-          <button id="promptBtn">生成选中项提示词</button>
-          <label>提示词<textarea id="exchangePrompt" readonly rows="3"></textarea></label>
-          <label>译文 JSON<textarea id="exchange" rows="3" maxlength="160000"></textarea></label>
-          <button id="import">回填到编辑区</button>
-        </details>
+          <details id="guidePreview"><summary>预览试译原文</summary><pre id="guidePreviewText" class="editor-source"></pre></details>
+          <button id="trial" type="button" class="primary">试译 5 条</button>
+          </section>
+          <div class="guide-summary"><button id="guideResult" type="button" aria-controls="draftActions">4. 校对结果</button><span id="guideResultSummary"></span></div>
+        </div>
+        <div id="draftActions" class="draft-actions guide-card" hidden>
+          <h3 class="pane-title">保存与生效</h3><p id="layerHelp"></p>
+          <div class="draft-stats"><strong id="counts">待保存 0 条</strong></div>
+          <div class="actions guide-actions" id="guideResultActions" hidden><button id="retryBatch" type="button">重试本批失败项</button><button id="guideContinue" type="button">继续翻译</button></div>
+          <button id="save" class="primary">保存草稿</button>
+          <button id="directPublish" type="button" hidden>发布给全服</button>
+          <p id="saveHelp"></p>
+        </div>
       </aside>
     </div>
   </main>

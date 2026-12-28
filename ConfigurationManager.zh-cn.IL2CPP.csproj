@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net6.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <OutputType>Library</OutputType>
     <RootNamespace>ConfigurationManagerZhCn</RootNamespace>
     <AssemblyName>ConfigurationManager.zh-cn</AssemblyName>
@@ -18,7 +18,7 @@
     <Il2CppGamePath Condition=" '$(Il2CppGamePath)' == '' ">..\..\EFToffline - 5.0debug</Il2CppGamePath>
     <ConfigurationManagerPath Condition=" '$(ConfigurationManagerPath)' == '' ">$(Il2CppGamePath)\BepInEx\plugins\sptushonka\ConfigurationManager\ConfigurationManager.dll</ConfigurationManagerPath>
     <!-- CLR dependency; never compile against the game's generated interop proxy. -->
-    <NewtonsoftJsonPath Condition=" '$(NewtonsoftJsonPath)' == '' ">Dependencies\Newtonsoft.Json\Newtonsoft.Json.dll</NewtonsoftJsonPath>
+    <JsonAssemblyPath Condition=" '$(JsonAssemblyPath)' == '' ">Dependencies\ConfigurationManager.Json\ConfigurationManager.Json.dll</JsonAssemblyPath>
   </PropertyGroup>
 
   <ItemGroup>
@@ -58,8 +58,8 @@
       <HintPath>$(ConfigurationManagerPath)</HintPath>
       <Private>False</Private>
     </Reference>
-    <Reference Include="Newtonsoft.Json">
-      <HintPath>$(NewtonsoftJsonPath)</HintPath>
+    <Reference Include="ConfigurationManager.Json">
+      <HintPath>$(JsonAssemblyPath)</HintPath>
       <Private>True</Private>
     </Reference>
   </ItemGroup>
@@ -84,6 +84,8 @@
 
   <ItemGroup>
     <Compile Include="ConfigurationManagerZhCnPlugin.cs" />
+    <Compile Include="src\Integration\BetterBepInExCompatibility.cs" />
+    <Compile Include="src\Integration\BetterMenuLanguage.cs" />
     <Compile Include="src\Integration\ClientLocaleRefresher.cs" />
     <Compile Include="src\Integration\RuntimeLocaleCollections.cs" />
     <Compile Include="src\Integration\MainThreadDispatcher.cs" />
@@ -93,6 +95,7 @@
     <Compile Include="src\Workbench\MouseCapturePatches.cs" />
     <Compile Include="src\Integration\ServerTranslationFeature.cs" />
     <Compile Include="src\Integration\ServerWorkbenchClient.cs" />
+    <Compile Include="src\Integration\SourceIndexStatus.cs" />
     <Compile Include="src\Translation\TranslationClients.cs" />
     <Compile Include="src\Translation\AiExecutionOptions.cs" />
     <Compile Include="src\Translation\ClientGlossary.cs" />
@@ -108,20 +111,33 @@
     <Compile Include="Shared\TranslationLogPath.cs" />
     <Compile Include="src\Translation\TranslationExchange.cs" />
     <Compile Include="Shared\TranslationRequestPolicy.cs" />
+    <Compile Include="Shared\TranslationTextRules.cs" />
+    <Compile Include="Shared\TextEligibility.cs" />
     <Compile Include="Shared\BoundedHttpContent.cs" />
     <Compile Include="Shared\PaidApiBudget.cs" />
+    <Compile Include="Shared\ApiUseNotice.cs" />
+    <Compile Include="Shared\LocalSptAdmin.cs" />
     <Compile Include="src\Translation\TranslationDiagnostics.cs" />
     <Compile Include="src\Translation\TranslationCredentialStore.cs" />
     <Compile Include="src\Workbench\TranslationPanel.cs" />
+    <Compile Include="src\Workbench\TranslationPanel.ApiGuide.cs" />
+    <Compile Include="src\Workbench\TranslationPanel.Guides.cs" />
+    <Compile Include="src\Workbench\TranslationPanel.Start.cs" />
+    <Compile Include="src\Workbench\TranslationPanel.Layout.cs" />
+    <Compile Include="src\Workbench\TranslationPanel.Player.cs" />
+    <Compile Include="src\Workbench\TranslationPanel.ServerActions.cs" />
     <Compile Include="src\Workbench\TranslationPanel.PluginSelection.cs" />
     <Compile Include="src\Workbench\WebWorkbenchFiles.cs" />
     <Compile Include="src\Workbench\WebWorkbenchBridge.cs" />
     <Compile Include="src\Workbench\TranslationPanelTheme.cs" />
+    <Compile Include="src\Workbench\WorkbenchGui.cs" />
     <Compile Include="src\Translation\TranslationSafety.cs" />
+    <Compile Include="src\Translation\OfflineLabels.cs" />
     <Compile Include="src\Localization\TranslationTracking.cs" />
     <Compile Include="src\Translation\TranslationBatch.cs" />
     <Compile Include="src\Workbench\WorkbenchAppearance.cs" />
     <Compile Include="src\Workbench\ConfigurationManagerScale.cs" />
+    <Compile Include="src\Workbench\ConfigurationManagerWindowDrag.cs" />
     <Compile Include="src\Localization\UiLocalization.cs" />
     <Compile Include="src\Properties\AssemblyInfo.cs" />
   </ItemGroup>

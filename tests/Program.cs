@@ -67,6 +67,11 @@ internal static partial class Program
     }
     public static async Task Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--audit-snapshot")
+        {
+            AuditSnapshot(args[1]);
+            return;
+        }
         if (args.Length == 1 && args[0] == "--check-scale")
         {
             CheckScalePatches();
@@ -88,6 +93,7 @@ internal static partial class Program
         }
         CheckLocaleMainThreadAndRestoration();
         CheckServerPermissionWorkflow();
+        CheckOfflineLabels();
         CheckAutomaticLiveSync();
         CheckDiscoveryFailureAndRecovery();
         CheckNativeLocaleAdapter();
@@ -98,8 +104,21 @@ internal static partial class Program
         var reload = args.Length == 2 && args[0] == "--reload";
         var root = reload ? args[1] : Path.Combine(Path.GetTempPath(), "cm-translation-tests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
+        var noticeWorkspace = Path.Combine(root, Guid.NewGuid().ToString("N"));
+        var notice = new ApiUseNotice(noticeWorkspace);
+        var otherWorkbench = new ApiUseNotice(noticeWorkspace);
+        Check(!notice.Accepted && !Directory.Exists(noticeWorkspace), "checking a new workspace does not grant API consent");
+        Check(notice.Remember() && otherWorkbench.Accepted && new ApiUseNotice(noticeWorkspace).Accepted,
+            "both workbenches read the confirmed notice, including after a restart");
+        Check(!new ApiUseNotice(Path.Combine(noticeWorkspace, "standalone")).Accepted, "independent workspaces require their own consent");
         typeof(Paths).GetProperty("PluginPath", BindingFlags.Public | BindingFlags.Static).SetValue(null, root);
         JsoncLocalization.Initialize(null, LocalizationDisplayMode.Chinese, true, true, true);
+        if (!reload)
+        {
+            CheckUnifiedRules(root);
+            CheckEligibility();
+            await CheckCheckpointBoundaries();
+        }
         CheckSettingCollectionResilience();
         CheckScalePatches();
         await CheckTextInputTranslations();
@@ -169,9 +188,30 @@ internal static partial class Program
             "server source count uses case-insensitive indexed groups");
         Check(TranslationPanel.ClampWorkbenchTab(5, WorkbenchDomain.ServerGameText, false) == 2 &&
             TranslationPanel.ClampWorkbenchTab(4, WorkbenchDomain.ServerGameText, false) == 2 &&
-            TranslationPanel.ClampWorkbenchTab(5, WorkbenchDomain.ServerGameText, true) == 5 &&
-            TranslationPanel.ClampWorkbenchTab(5, WorkbenchDomain.F12Settings, false) == 5,
-            "server player tab clamps the requested tab without changing admin and F12 ranges");
+            TranslationPanel.ClampWorkbenchTab(5, WorkbenchDomain.ServerGameText, true) == 4 &&
+            TranslationPanel.ClampWorkbenchTab(5, WorkbenchDomain.F12Settings, false) == 4,
+            "appearance is independent of task tabs in every role");
+        foreach (var admin in new[] { true, false })
+        {
+            var methods = Enumerable.Range(0, 3);
+            Check(methods.Select(i => TranslationPanel.MethodTab(i, WorkbenchDomain.F12Settings, admin))
+                .SequenceEqual(new[] { 0, 1, 2 }), "local manual, AI and machine destinations");
+            Check(methods.Select(i => TranslationPanel.MethodTab(i, WorkbenchDomain.ServerGameText, admin))
+                .SequenceEqual(admin ? new[] { 0, 1, 2 } : new[] { 2, 0, 1 }), "server manual, AI and machine destinations by role");
+        }
+        for (var tab = 0; tab < 5; tab++)
+        {
+            Check(TranslationPanel.ShowTranslationOverview(true, WorkbenchDomain.F12Settings, tab, false, false) == (tab == 0),
+                "batch methods go straight to scope, only manual editing has an overview");
+            Check(!TranslationPanel.ShowTranslationOverview(true, WorkbenchDomain.ServerGameText, tab, false, false) &&
+                !TranslationPanel.ShowTranslationOverview(true, WorkbenchDomain.F12Settings, tab, true, false) &&
+                !TranslationPanel.ShowTranslationOverview(true, WorkbenchDomain.F12Settings, tab, false, true) &&
+                !TranslationPanel.ShowTranslationOverview(false, WorkbenchDomain.F12Settings, tab, false, false),
+                "server, home, appearance and editor never draw the overview");
+        }
+        Check(TranslationPanel.GuideColumns(4, 320 - 32) == 2 && TranslationPanel.GuideColumns(4, 360 - 32) == 4 &&
+            TranslationPanel.GuideColumns(4, 420 - 32) == 4 && TranslationPanel.GuideColumns(3, 320 - 32) == 3,
+            "four-step guides reflow at narrow widths and three-step guides stay together");
         Check(!ServerTranslationCapabilities.TryParse(
             "{\"service\":\"Other\",\"protocolVersion\":1,\"domains\":[\"item\"]}", out serverCapabilities),
             "unrelated service cannot expose server-text domain");
@@ -397,14 +437,17 @@ internal static partial class Program
         qualifiedSnapshot.Settings.Add(new SettingSnapshot { StorageKey = "Enabled", Category = "General", DispName = "Enabled", Description = qualified.Source });
         var snapshots = (Dictionary<string, LocalizationSnapshot>)typeof(JsoncLocalization).GetField("Snapshots", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
         snapshots[qualified.PluginGuid] = qualifiedSnapshot;
+        qualified = qualifiedSnapshot.CreateWorkItems().Single(i => i.Field == "Description");
         SetCurrent(qualified);
         File.WriteAllText(Path.Combine(root, "zh-cn", "qualified.plugin.jsonc"), "{\"ConfigEntries\":{\"[General]Enabled\":{\"Description\":\"分类键人工译文\"}}}");
         JsoncLocalization.EstablishBaseline(qualifiedSnapshot);
         Check(JsoncLocalization.GetStoredValue(qualified, TranslationLayer.Manual) == "分类键人工译文", "qualified legacy key editable");
-        var qualifiedChanged = Item("Disable feature", guid: qualified.PluginGuid); SetCurrent(qualifiedChanged);
+        qualifiedSnapshot.Settings[0].Description = "Disable feature";
+        var qualifiedChanged = qualifiedSnapshot.CreateWorkItems().Single(i => i.Field == "Description"); SetCurrent(qualifiedChanged);
         JsoncLocalization.SaveLayer(qualified.PluginGuid, TranslationLayer.AI, new[] { qualifiedChanged }, Values(qualifiedChanged, "禁用功能"), profile);
         Check(JsoncLocalization.GetDisplayValue(qualifiedChanged) == "禁用功能", "qualified legacy key also protected against stale fallback");
 
+        Check(JsoncLocalization.GetStoredValue(qualifiedChanged, TranslationLayer.Manual) == "", "web snapshot excludes stale legacy");
         await CheckBatch(root, profile);
         CheckAppearance(root);
         await CheckDiagnostics();
@@ -490,8 +533,18 @@ internal static partial class Program
         Check(TranslationPanel.JobStatusSummary(longStatus) == "部分失败：已完成 1 / 21 个插件。", "status summary hides multiline errors");
         Check(TranslationPanel.JobStatusSummary(new string('错', 100000)).Length == 101 && TranslationPanel.JobStatusDetails(longStatus).Length < 8100,
             "unbroken and huge provider errors are bounded in the drawer");
-        Check(appearance.ToolbarExpanded.Value && appearance.Preset.Value == WorkbenchAppearance.Presets[0], "first launch expands toolbar and keeps existing dark theme");
+        Check(appearance.ToolbarExpanded.Value && appearance.Preset.Value == WorkbenchAppearance.Presets[0], "first launch expands toolbar with the default theme");
         appearance.ToolbarExpanded.Value = false;
+        Check(!appearance.ReduceMotion.Value, "page motion defaults on");
+        appearance.ReduceMotion.Value = true;
+        Check(new WorkbenchAppearance(new BepInEx.Configuration.ConfigFile(file, true)).ReduceMotion.Value,
+            "motion preference persists");
+        Check(appearance.GetPalette()[3] == "#FFB069", "A is the new default");
+        foreach (var pair in new[] { ("B 薄荷绿", "#72E1C2"), ("C 靛蓝", "#9DC4FF"), ("当前深蓝", "#2E6EA8") })
+        {
+            appearance.Preset.Value = pair.Item1;
+            Check(appearance.GetPalette()[3] == pair.Item2, "preset palette " + pair.Item1);
+        }
         appearance.Preset.Value = WorkbenchAppearance.Presets[1];
         Check(appearance.GetPalette().SequenceEqual(WorkbenchAppearance.ClassicColors), "classic preset uses neutral original-style palette");
         var copy = appearance.GetPalette(); copy[0] = "#FFFFFF";
@@ -559,6 +612,12 @@ internal static partial class Program
         var selected = new HashSet<string> { first.Guid, second.Guid };
         var snapshots = new[] { first, second };
         var scope = new TranslationScope { Descriptions = true };
+        var trial = new TranslationBatchPlan();
+        foreach (var snapshot in snapshots)
+            trial.Targets.Add(new TranslationBatchTarget { Guid = snapshot.Guid, Name = snapshot.PluginName, Items = snapshot.CreateWorkItems() });
+        trial.LimitItems(5);
+        Check(trial.TotalItems == 5 && trial.Targets.Count == 2 && trial.Targets[0].Items.Count == 4 && trial.Targets[1].Items.Count == 1,
+            "five-item trial caps the entire job across plugins and keeps queue order");
         var plan = TranslationBatchPlan.Create(snapshots, selected, scope, true, profile, true, true);
         Check(plan.SelectedPlugins == 2 && plan.Targets.Count == 1 && plan.Targets[0].Guid == second.Guid && plan.TotalItems == 1 && plan.SkippedItems == 1,
             "default protection wins over force and same IDs across plugins stay separate");
@@ -589,7 +648,9 @@ internal static partial class Program
         first.Settings[0].Description = "Disable feature";
         SetCurrent(first.CreateWorkItems().ToArray());
         inventory = JsoncLocalization.GetInventory(first);
-        Check(inventory.Stale == 1 && inventory.Translated == 3, "changed source marked stale, not already translated");
+        Check(inventory.Stale == 2 && inventory.Translated == 2 &&
+            !inventory.ValidIds.Contains(description.Id) && !inventory.ValidIds.Contains(items.Single(i => i.Field == "DispName").Id),
+            "changed description invalidates itself and its dependent display name, not title/category");
         Check(TranslationBatchPlan.Create(snapshots, selected, scope, true, profile, false, true).TotalItems == 2, "stale translation eligible for repair with protection enabled");
         File.WriteAllText(Path.Combine(root, "zh-cn", second.Guid + ".jsonc"), "{ invalid jsonc");
         Check(JsoncLocalization.GetInventory(second).Error != null, "invalid JSONC marked as error");
@@ -647,7 +708,7 @@ internal static partial class Program
             if (target.Guid == first.Guid) throw new IOException("simulated failure");
             return Task.FromResult(output(target));
         }, (target, result) => saved.Add(target.Guid), null, CancellationToken.None);
-        Check(report.Failures.Count == 1 && report.CompletedPlugins == 1 && saved.Single() == second.Guid, "failed plugin does not prevent later plugins");
+        Check(report.Failures.Count == 1 && report.CompletedPlugins == 0 && saved.Count == 0, "unexpected plugin failure halts later billable work");
         saved.Clear();
         using (var cancellation = new CancellationTokenSource())
         {
@@ -700,8 +761,8 @@ internal static partial class Program
             translateTitles: (titles, token) => TranslationClients.TranslatePluginTitlesAsync(titles, provider, server.Url, "model", "",
                 "zh-CN", "", 30, 12000, 0, 10, token, activity =>
                 { if (activity.RequestStarted) observed.AddRange(activity.Items); }, options));
-        Check(server.Requests.Count == 3 && result.CompletedPlugins == 1 && result.SavedItems == 3 &&
-            result.Failures.Count == 1, "title echo fails independently while both plugins' settings are still saved");
+        Check(server.Requests.Count == 2 && result.CompletedPlugins == 1 && result.SavedItems == 3 &&
+            result.Failures.Count == 1, "title echo fails independently; identical settings requests reused across plugins without extra billing");
         Check(writeLog[0] == first.PluginGuid + ":plugin-name" && observed.Count == 2 && observed.All(item => item.Id == "plugin-name"),
             "title is persisted first under its own plugin and diagnostics keep original identities");
     }
@@ -748,13 +809,13 @@ internal static partial class Program
             server.Reply = request =>
             {
                 partialCalls++;
-                return partialCalls >= 2 && partialCalls <= 4 ? (500, "temporary failure") : successfulReply(request);
+                return partialCalls == 2 ? (500, "temporary failure") : successfulReply(request);
             };
             var partialItems = new[] { Item(key: "PartialA"), Item(key: "PartialB") };
             var partial = await TranslationClients.TranslateAiAsync(partialItems, ai, server.Url, "model", "", "zh", "partial", 1, 12000, 2, 10, null, CancellationToken.None);
             Check(partial.Values.Count == 1 && partial.Failures.Count == 1, "temporary failure keeps earlier AI batch result");
             var retried = await TranslationClients.TranslateAiAsync(partialItems, ai, server.Url, "model", "", "zh", "partial", 1, 10, null, CancellationToken.None);
-            Check(partialCalls == 5 && retried.Values.Count == 2, "retry resumes from cached successful AI batch");
+            Check(partialCalls == 3 && retried.Values.Count == 2, "retry resumes from cached successful AI batch");
             TranslationClients.ClearAiRequestCache();
             var malformedCalls = 0;
             server.Reply = request => ++malformedCalls == 2 ? (200, "not-json") : successfulReply(request);
@@ -771,7 +832,7 @@ internal static partial class Program
                 return input.Count > 1 ? (413, "payload too large") : successfulReply(request);
             };
             var adaptive = await TranslationClients.TranslateAiAsync(partialItems, ai, server.Url, "model", "", "zh", "adaptive", 20, 12000, 0, 10, null, CancellationToken.None);
-            Check(adaptiveCalls == 3 && adaptive.Values.Count == 2, "oversized AI request bisects until accepted");
+            Check(adaptiveCalls == 1 && adaptive.Values.Count == 0 && adaptive.StopReason != null, "oversized AI request stops without rebilling");
             TranslationClients.ClearAiRequestCache();
             var beforeIsolation = server.Requests.Count;
             server.Reply = request =>
@@ -804,15 +865,13 @@ internal static partial class Program
             };
             var structuralItems = Enumerable.Range(0, 4).Select(i => Item("Source " + new string('a', i + 1), "Structural" + i)).ToArray();
             var structural = await TranslationClients.TranslateAiAsync(structuralItems, ai, server.Url, "model", "", "zh", "structural", 1, 12000, 0, 10, null, CancellationToken.None);
-            Check(structuralCalls == 4 && structural.Values.Count == 2 && structural.Failures.Count == 2,
-                "missing IDs and non-string values are isolated; earlier and later good batches survive");
+            Check(structuralCalls == 2 && structural.Values.Count == 1 && structural.Failures.Count == 3,
+                "empty response halts future batches while keeping previous successes");
             TranslationClients.ClearAiRequestCache();
             var authCalls = 0;
             server.Reply = _ => { authCalls++; return (401, "credential-secret-in-error-body"); };
-            Exception authError = null;
-            try { await TranslationClients.TranslateAiAsync(items, ai, server.Url, "model", "", "zh", "auth", 20, 12000, 2, 10, null, CancellationToken.None); }
-            catch (Exception ex) { authError = ex; }
-            Check(authError != null && !authError.Message.Contains("credential-secret") && authCalls == 1,
+            var auth = await TranslationClients.TranslateAiAsync(items, ai, server.Url, "model", "", "zh", "auth", 20, 12000, 2, 10, null, CancellationToken.None);
+            Check(auth.StopReason != null && !auth.StopReason.Contains("credential-secret") && authCalls == 1,
                 "HTTP auth error body stays hidden and is not retried per item");
             server.Reply = _ => (200, "{\"data\":{\"translations\":[{\"translatedText\":\"译文\"}]}}");
             var google = TranslationProviderCatalog.GetMachineProvider("Google Translate");

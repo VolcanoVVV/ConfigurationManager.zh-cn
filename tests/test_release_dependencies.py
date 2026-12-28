@@ -43,6 +43,10 @@ class ReleaseDependencies(unittest.TestCase):
     def test_both_packages_pass(self):
         self.assertEqual(release.inspect_client_package(self.mono)['runtime'], release.RUNTIMES[0])
         self.assertEqual(release.inspect_client_package(self.il2cpp)['runtime'], release.RUNTIMES[1])
+        for path in (self.mono, self.il2cpp):
+            with ZipFile(path) as archive:
+                self.assertNotIn('BepInEx/plugins/Newtonsoft.Json.dll', archive.namelist())
+                self.assertIn(release.ACTIVE_JSON, archive.namelist())
     def test_localized_layout_and_all_links(self):
         for path in (self.mono, self.il2cpp):
             with ZipFile(path) as archive:
@@ -129,7 +133,7 @@ class ReleaseDependencies(unittest.TestCase):
     def test_manifest_layout_mismatch_is_rejected(self):
         def change(data):
             manifest = json.loads(data[self.paths['manifest']])
-            manifest['payloadPath'] = '../outside/Newtonsoft.Json.dll'
+            manifest['payloadPath'] = '../outside/ConfigurationManager.Json.dll'
             data[self.paths['manifest']] = json.dumps(manifest).encode()
         with self.assertRaises(ValueError): release.inspect_client_package(self.mutate(self.mono, change))
     @unittest.skipUnless(os.name == 'nt', 'Windows ACL regression')
@@ -171,8 +175,8 @@ foreach ($rule in $expected) {
     def test_missing_manifest_is_rejected(self):
         path = self.mutate(self.il2cpp, lambda data: data.pop(self.paths['manifest']))
         with self.assertRaises(ValueError): release.inspect_client_package(path)
-    def test_mono_cannot_shadow_game_assembly(self):
-        path = self.mutate(self.mono, lambda data: data.update({release.ACTIVE_JSON: data[self.paths['payload']]}))
+    def test_mono_requires_private_active_dll(self):
+        path = self.mutate(self.mono, lambda data: data.pop(release.ACTIVE_JSON))
         with self.assertRaises(ValueError): release.inspect_client_package(path)
     def test_tampered_dependency_is_rejected(self):
         path = self.mutate(self.mono, lambda data: data.update({self.paths['payload']: b'not a valid DLL'}))
@@ -204,6 +208,7 @@ foreach ($rule in $expected) {
         self.assertTrue((folder / release.ACTIVE_JSON).exists())
     def test_installer_only_copies_if_dependency_missing(self):
         folder = self.install_fixture()
+        (folder / release.ACTIVE_JSON).unlink()
         self.assertNotEqual(self.run_check(folder, '-CheckOnly').returncode, 0)
         self.assertEqual(self.run_check(folder).returncode, 0)
         target = folder / release.ACTIVE_JSON
@@ -220,7 +225,7 @@ foreach ($rule in $expected) {
         before = managed.read_bytes()
         self.assertEqual(self.run_check(folder).returncode, 0)
         self.assertEqual(managed.read_bytes(), before)
-        self.assertFalse((folder / release.ACTIVE_JSON).exists())
+        self.assertTrue((folder / release.ACTIVE_JSON).exists())
     def test_installer_refuses_proxy_without_overwriting(self):
         folder = self.install_fixture()
         target = folder / release.ACTIVE_JSON
@@ -231,6 +236,7 @@ foreach ($rule in $expected) {
         self.assertEqual(target.read_bytes(), before)
     def test_installer_refuses_corrupt_fallback(self):
         folder = self.install_fixture()
+        (folder / release.ACTIVE_JSON).unlink()
         (folder / self.paths['payload']).write_bytes(b'bad data')
         self.assertNotEqual(self.run_check(folder).returncode, 0)
         self.assertFalse((folder / release.ACTIVE_JSON).exists())

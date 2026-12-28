@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
 namespace ConfigurationManagerZhCn
@@ -12,38 +11,74 @@ namespace ConfigurationManagerZhCn
         internal readonly List<TranslationWorkItem> Local = new List<TranslationWorkItem>();
         internal readonly List<ServerWorkbenchEntry> Server = new List<ServerWorkbenchEntry>();
         internal string Revision;
+        internal bool PlayerOnly;
+        internal int Generation;
+        private string _submittedContent, _submissionId, _promptRevision;
+
+        // Keep the exported JSON keys stable when the user accepts a newer catalog.
+        internal bool MatchesCatalog(ServerWorkbenchSnapshot snapshot, IEnumerable<string> ids)
+        {
+            if (snapshot == null) return false;
+            var selected = new HashSet<string>(ids, StringComparer.Ordinal);
+            var originals = Server.Where(e => selected.Contains(e.Id)).ToDictionary(e => e.Id, StringComparer.Ordinal);
+            if (originals.Count != selected.Count || selected.Count == 0) return false;
+            foreach (var row in snapshot.Entries)
+            {
+                if (!originals.TryGetValue(row.Id, out var old)) continue;
+                if (old.English != row.English || old.SourceGroup != row.SourceGroup || old.Domain != row.Domain) return false;
+                if (selected.Remove(row.Id) && selected.Count == 0) return true;
+            }
+            return false;
+        }
+
+        internal void AcceptRevision(string revision)
+        {
+            if (_promptRevision == null) _promptRevision = Revision;
+            Revision = revision;
+        }
+
+        internal string SubmissionFor(JArray entries)
+        {
+            var content = TranslationSafety.Hash(new JArray(Revision, entries).ToString(Newtonsoft.Json.Formatting.None));
+            if (_submittedContent != content)
+            {
+                _submittedContent = content;
+                _submissionId = Guid.NewGuid().ToString("N");
+            }
+            return _submissionId;
+        }
+        private IList<TranslationWorkItem> Items() =>
+            Server.Count == 0 ? Local : Server.Select(entry => new TranslationWorkItem
+            {
+                Id = entry.Id, Kind = "ServerGameText", GameDomain = entry.Domain, PluginName = entry.SourceGroupName,
+                Field = entry.Id.Contains(" ") ? entry.Id.Substring(entry.Id.LastIndexOf(' ') + 1) : "text",
+                Source = entry.English
+            }).ToList();
+
         internal string Prompt()
         {
-            var texts = Server.Count > 0 ? Server.Select(item => item.English) : Local.Select(item => item.Source);
-            var values = new JObject();
-            var i = 0;
-            foreach (var source in texts) values["t" + (++i).ToString("D4")] = source;
-            return (Server.Count > 0 ? TranslationSafety.BuildGameTextPrompt("简体中文", null) :
-                TranslationSafety.BuildPrompt("简体中文", null)) +
-                ClientGlossary.Load().Reference(texts, "简体中文") + "\n" + values.ToString(Formatting.Indented);
+            var items = Items();
+            if (items.Count == 0) throw new InvalidOperationException("当前范围没有待译文本。");
+            var ids = TranslationSafety.ExchangeIds(items, Server.Count > 0, _promptRevision ?? Revision);
+            return TranslationSafety.ExchangePrompt(items, Server.Count > 0, ClientGlossary.Load(), ids);
         }
         internal Dictionary<string, string> Parse(string json, bool keepOriginal)
         {
             if (json == null || json.Length > 500000) throw new InvalidOperationException("回填 JSON 超过 500000 字符。");
-            var value = json.Trim();
-            if (value.StartsWith("```", StringComparison.Ordinal))
-            {
-                var first = value.IndexOf('\n'); var last = value.LastIndexOf("```", StringComparison.Ordinal);
-                if (first >= 0 && last > first) value = value.Substring(first + 1, last - first - 1).Trim();
-            }
-            var data = JObject.Parse(value, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
+            var data = TranslationSafety.ReadResponse(json, out var duplicates);
+            if (duplicates.Count > 0) throw new InvalidOperationException("回填包含重复 ID。");
             var result = new Dictionary<string, string>(StringComparer.Ordinal);
-            var count = Server.Count > 0 ? Server.Count : Local.Count;
-            foreach (var property in data.Properties())
+            var ids = TranslationSafety.ExchangeIds(Items(), Server.Count > 0, _promptRevision ?? Revision);
+            var indices = Enumerable.Range(0, ids.Length).ToDictionary(i => ids[i], StringComparer.Ordinal);
+            foreach (var property in data)
             {
-                var index = -1;
-                for (var i = 0; i < count; i++) if (property.Name == "t" + (i + 1).ToString("D4")) { index = i; break; }
-                if (index < 0 || property.Value.Type != JTokenType.String) throw new InvalidOperationException("回填包含未知 ID 或非文本译文。");
+                if (!indices.TryGetValue(property.Key, out var index) || property.Value.Type != JTokenType.String)
+                    throw new InvalidOperationException("回填 ID 与本批不符或译文不是文本，请核对本次导出的提示词。");
                 var text = (string)property.Value;
                 if (Local.Count > 0)
                     text = TranslationSafety.Validate(TranslationSafety.PreserveOuterFormatting(Local[index].Source, text), Local[index], keepOriginal);
                 else text = TranslationSafety.Validate(text, TranslationWorkItem.ForServerText(Server[index].Id, Server[index].English, Server[index].Id), keepOriginal);
-                result[Server.Count > 0 ? Server[index].Id : Local[index].Id] = text.Trim();
+                result[Server.Count > 0 ? Server[index].Id : Local[index].Id] = text;
             }
             if (result.Count == 0) throw new InvalidOperationException("回填没有译文。");
             return result;

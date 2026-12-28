@@ -5,7 +5,11 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using BepInEx;
+#if IL2CPP
+using BepInEx.Unity.IL2CPP;
+#else
 using BepInEx.Bootstrap;
+#endif
 using BepInEx.Logging;
 using ConfigurationManager;
 using HarmonyLib;
@@ -17,6 +21,12 @@ namespace ConfigurationManagerZhCn
     internal static class BetterBepInExCompatibility
     {
         internal const string Guid = "com.mybutthasarash.betterbepinex";
+#if IL2CPP
+        private const string StartMethod = "PluginStart", UpdateMethod = "PluginUpdate";
+        private static BetterMenuLanguage _language;
+        private static FieldInfo _sayLabels;
+#else
+        private const string StartMethod = "Start", UpdateMethod = "Update";
         private static readonly string[] TextMethods =
         {
             "BuildSidebar", "DrawStatusBar", "SearchSummary",
@@ -26,20 +36,23 @@ namespace ConfigurationManagerZhCn
             "SaveSnapshotPart", "LayoutSnapshot", "AddSnapRow", "SnapshotValueText"
         };
 
+#endif
         private static Harmony _harmony;
         private static StockManager _stock;
         private static Func<bool> _isActive;
         private static Action _rebuild;
         private static FieldInfo _rect, _rowSetting, _pageGuid;
-        private static FieldInfo _pageDisplayName, _pageTitle, _pageSidebarLabel;
+        private static FieldInfo _pageDisplayName, _pageTitle, _pageSidebarLabel, _pageOriginalName;
         private static FieldInfo _rowHaystack, _rowOptions, _rowOptionLabels;
+#if !IL2CPP
         private static FieldInfo _rowResetLabel;
+#endif
         private static FieldInfo _blocks, _blockRow, _blockKey, _sectionRows, _sectionIsHiddenGroup, _valueWidth;
         private static Type _sectionType;
         private static FieldInfo _countLabels, _cachedLabels;
         private static MethodInfo _invalidateLists;
         private static Font _chineseFont;
-        private static bool _triedChineseFont;
+        private static bool _triedChineseFont, _fontProbeFailed;
         private static ManualLogSource _log;
         private static bool _loggedRefreshError;
         private static bool _pendingModelBuild;
@@ -57,8 +70,12 @@ namespace ConfigurationManagerZhCn
 
         internal static void Initialize(ManualLogSource log)
         {
-            PluginInfo pluginInfo;
-            if (!Chainloader.PluginInfos.TryGetValue(Guid, out pluginInfo) || pluginInfo.Instance == null)
+#if IL2CPP
+            var plugins = IL2CPPChainloader.Instance.Plugins;
+#else
+            var plugins = Chainloader.PluginInfos;
+#endif
+            if (!plugins.TryGetValue(Guid, out var pluginInfo) || pluginInfo.Instance == null)
                 return;
             var version = pluginInfo.Metadata.Version;
             var plugin = pluginInfo.Instance;
@@ -69,12 +86,18 @@ namespace ConfigurationManagerZhCn
             try
             {
                 isActive = (Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>), ResolveActiveGetter(pluginType));
-                _stock = (StockManager)Chainloader.PluginInfos[StockManager.GUID].Instance;
+                _stock = (StockManager)plugins[StockManager.GUID].Instance;
                 var patches = ResolveHooks(pluginType, warn, out var rebuildMethod);
                 var rebuild = (Action)Delegate.CreateDelegate(typeof(Action), plugin, rebuildMethod);
                 _harmony = NewAdapterHarmony();
                 foreach (var patch in patches) patch(_harmony);
                 _rebuild = rebuild;
+#if IL2CPP
+                _language = BetterMenuLanguage.Connect(plugin, warn);
+                // PluginStart normally builds after Load. If the runner has already started,
+                // index once on the first active update instead.
+                _pendingModelBuild = true;
+#endif
                 log.LogInfo("BetterBepInEx " + version + " translation and workbench hooks ready (matched menu interfaces).");
             }
             catch (Exception ex)
@@ -88,7 +111,7 @@ namespace ConfigurationManagerZhCn
             // including when the replacement menu could not be adapted.
             try
             {
-                var start = Require(FindMethod(pluginType, "Start", typeof(void)), "BetterBepInExPlugin.Start()");
+                var start = ResolveStart(pluginType);
                 foreach (var methodName in new[] { "OnGUI", "SettingsWindow" })
                 {
                     var target = ConfigurationManagerMethods.Get("ConfigurationManager", methodName);
@@ -112,6 +135,9 @@ namespace ConfigurationManagerZhCn
 
         private const BindingFlags InstanceMembers = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
 
+        internal static MethodInfo ResolveStart(Type pluginType) =>
+            Require(FindMethod(pluginType, StartMethod, typeof(void)), "BetterBepInExPlugin." + StartMethod + "()");
+
         internal static MethodInfo ResolveActiveGetter(Type pluginType)
         {
             var active = AccessTools.PropertyGetter(pluginType, "Active");
@@ -130,11 +156,15 @@ namespace ConfigurationManagerZhCn
             rebuildMethod = Require(FindMethod(pluginType, "RebuildModel", typeof(void)), "BetterBepInExPlugin.RebuildModel()");
             _rect = Require(FindField(menu, "_rect", typeof(Rect)), "MenuWindow._rect (Rect)");
             _pageDisplayName = Require(FindField(page, "DisplayName", typeof(string)), "Page.DisplayName (string)");
+            _pageOriginalName = FindField(page, "OriginalName", typeof(string));
             _pageTitle = Require(FindField(page, "Title", typeof(GUIContent)), "Page.Title (GUIContent)");
             _pageSidebarLabel = Require(FindField(page, "SidebarLabel", typeof(GUIContent)), "Page.SidebarLabel (GUIContent)");
             _rowHaystack = FindField(row, "Haystack", typeof(string));
             _rowOptions = FindField(row, "Options", typeof(object[]));
             _rowOptionLabels = FindField(row, "OptionLabels", typeof(GUIContent[]));
+#if IL2CPP
+            _sayLabels = FindField(menu, "_sayLabels", typeof(IDictionary));
+#endif
             _countLabels = FindField(menu, "_countLabels", typeof(IDictionary));
             _cachedLabels = FindField(menu, "_cachedLabels", typeof(IDictionary));
             _invalidateLists = FindMethod(menu, "OnModelRebuilt", typeof(void));
@@ -161,22 +191,30 @@ namespace ConfigurationManagerZhCn
                 });
             }
 
-            Add(build, "SettingsModel.Build", prefix: nameof(LocalizeModel), transpiler: nameof(LocalizeText));
+            // Only the legacy menu needs literal substitution. 2.x formats messages through MenuLang.
+#if IL2CPP
+            const string textPatch = null;
+#else
+            const string textPatch = nameof(LocalizeText);
+#endif
+            Add(build, "SettingsModel.Build", prefix: nameof(LocalizeModel), transpiler: textPatch);
             Add(pageFor, "SettingsModel.PageFor", postfix: nameof(DecoratePage));
             Add(CallsOnce(onGui, ensureRect) ? onGui : null, "MenuWindow.OnGUI → EnsureRect", transpiler: nameof(DrawWorkbench));
             Add(FindMethod(menu, "DrawSidebar", typeof(void)), "MenuWindow.DrawSidebar",
-                prefix: nameof(DrawWorkbenchButtons), transpiler: nameof(LocalizeText));
-            Add(FindMethod(pluginType, "Update", typeof(void)), "BetterBepInExPlugin.Update", prefix: nameof(CheckMenuSwitch));
+                prefix: nameof(DrawWorkbenchButtons), transpiler: textPatch);
+            Add(FindMethod(pluginType, UpdateMethod, typeof(void)), "BetterBepInExPlugin." + UpdateMethod, prefix: nameof(CheckMenuSwitch));
             Add(FindMethod(menu, "OnClose", typeof(void)), "MenuWindow.OnClose", postfix: nameof(ResetWorkbench));
 
             Add(FindMethod(pluginType, "MenuFontAsset", typeof(Font)), "BetterBepInExPlugin.MenuFontAsset", postfix: nameof(UseChineseFont), optional: true);
             Add(FindModelHook(model, "MakeRow", row, typeof(SettingEntryBase)), "SettingsModel.MakeRow", postfix: nameof(DecorateRow), optional: true);
             Add(FindMethod(model, "OptionText", typeof(string), new[] { typeof(object) }, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic),
                 "SettingsModel.OptionText", postfix: nameof(LocalizeOption), optional: true);
+#if !IL2CPP
             Add(FindMethod(menu, "CountedLabel", typeof(GUIContent), typeof(string), typeof(int), typeof(int), typeof(string)),
                 "MenuWindow.CountedLabel", prefix: nameof(LocalizeCount), optional: true);
+#endif
             foreach (var name in new[] { "UndoTip", "RedoTip" })
-                Add(FindMethod(menu, name, typeof(string)), "MenuWindow." + name, postfix: nameof(LocalizeTooltip), transpiler: nameof(LocalizeText), optional: true);
+                Add(FindMethod(menu, name, typeof(string)), "MenuWindow." + name, postfix: nameof(LocalizeTooltip), transpiler: textPatch, optional: true);
 
             var drawContent = FindMethod(menu, "DrawContent", typeof(void));
             var drawValue = FindMethod(stock, "DrawValue", typeof(void), typeof(SettingEntryBase));
@@ -196,7 +234,9 @@ namespace ConfigurationManagerZhCn
             _sectionIsHiddenGroup = FindField(_sectionType, "IsHiddenGroup", typeof(bool));
             _valueWidth = FindField(menu, "_valueWidth", typeof(float));
             _rowSetting = FindField(row, "Setting", typeof(SettingEntryBase));
+#if !IL2CPP
             _rowResetLabel = FindField(row, "ResetLabel", typeof(GUIContent));
+#endif
             var captureRow = _blocks != null && _blockRow != null && _blockKey != null && _sectionRows != null &&
                 _sectionIsHiddenGroup != null && _valueWidth != null && _rowSetting != null;
             Add(captureRow ? FindMethod(menu, "DrawBlock", typeof(void), typeof(int), typeof(bool)) : null,
@@ -211,9 +251,11 @@ namespace ConfigurationManagerZhCn
             Add(CallsOnce(escape, setWindow) ? escape : null, "MenuWindow.HandleEscape → DisplayingWindow",
                 transpiler: nameof(HandleWorkbenchEscape), optional: true);
 
+#if !IL2CPP
             foreach (var method in menu.GetMethods(BindingFlags.DeclaredOnly | InstanceMembers | BindingFlags.Static)
                 .Where(method => TextMethods.Contains(method.Name) && method.GetMethodBody() != null))
-                Add(method, method.Name, transpiler: nameof(LocalizeText), optional: true);
+                Add(method, method.Name, transpiler: textPatch, optional: true);
+#endif
             return plan;
         }
 
@@ -257,6 +299,10 @@ namespace ConfigurationManagerZhCn
 
         internal static void Shutdown()
         {
+#if IL2CPP
+            _language?.Restore();
+            _language = null;
+#endif
             _harmony?.UnpatchSelf();
             _harmony = null;
             _isActive = null;
@@ -274,7 +320,7 @@ namespace ConfigurationManagerZhCn
             DecoratedPages.Clear();
             if (_chineseFont != null) UnityEngine.Object.Destroy(_chineseFont);
             _chineseFont = null;
-            _triedChineseFont = false;
+            _triedChineseFont = _fontProbeFailed = false;
         }
 
         private static void RestoreStockPatches()
@@ -313,6 +359,9 @@ namespace ConfigurationManagerZhCn
             if (!active && _lastActive)
             {
                 _pendingModelBuild = true;
+#if IL2CPP
+                _language?.Restore();
+#endif
                 ConfigurationManagerScale.InvalidateLayout();
                 ResetWorkbench();
             }
@@ -343,8 +392,15 @@ namespace ConfigurationManagerZhCn
                 return;
             }
             _pendingModelBuild = false;
+#if IL2CPP
+            _language?.Apply(JsoncLocalization.CurrentDisplayMode);
+#endif
             JsoncLocalization.BeginCollection();
+#if IL2CPP
+            SettingSearcherPatches.LocalizeSettings(__0.Concat(__1), PluginFinder.FindPlugins());
+#else
             SettingSearcherPatches.LocalizeSettings(__0.Concat(__1), Chainloader.PluginInfos.Values.Select(info => info.Instance));
+#endif
         }
 
         private static void DecoratePage(BepInPlugin __0, object __result)
@@ -354,6 +410,9 @@ namespace ConfigurationManagerZhCn
             if (item == null) return;
             var title = JsoncLocalization.GetDisplayValue(item);
             if (string.IsNullOrWhiteSpace(title) || title == item.Source) return;
+            // The metadata may already contain a translated name. Both the sidebar filter
+            // and full-text search use OriginalName when building the new page index.
+            _pageOriginalName?.SetValue(__result, item.Source);
             _pageDisplayName.SetValue(__result, title);
             if (_pageTitle.GetValue(__result) is GUIContent titleLabel) titleLabel.text = title;
             if (_pageSidebarLabel.GetValue(__result) is GUIContent sidebarLabel) sidebarLabel.text = title;
@@ -361,6 +420,9 @@ namespace ConfigurationManagerZhCn
 
         private static void LocalizeOption(object __0, ref string __result)
         {
+#if IL2CPP
+            if (_language == null && __0?.GetType().Assembly == _rect.DeclaringType.Assembly) return;
+#endif
             if (__0 is Enum value)
                 __result = JsoncLocalization.GetEnumLocalizedDescription(value.GetType(), value.ToString()) ??
                     UiLocalization.GetBetterEnumText(value.GetType(), __result);
@@ -382,8 +444,13 @@ namespace ConfigurationManagerZhCn
             var labels = (GUIContent[])_rowOptionLabels?.GetValue(__result);
             if (options != null && labels != null && options.Length == labels.Length)
                 for (var index = 0; index < options.Length; index++)
-                    if (options[index] != null && !(options[index] is Enum) && labels[index] != null)
-                        labels[index].text = JsoncLocalization.GetCustomControlDisplay(__0, labels[index].text);
+                    if (options[index] != null && labels[index] != null)
+                    {
+                        var label = labels[index];
+                        if (options[index] is Enum value)
+                            label.text = JsoncLocalization.GetEnumLocalizedDescription(value.GetType(), value.ToString(), __0) ?? label.text;
+                        else label.text = JsoncLocalization.GetCustomControlDisplay(__0, label.text);
+                    }
         }
 
         private static void LocalizeCount(ref string __0, ref string __3)
@@ -392,12 +459,26 @@ namespace ConfigurationManagerZhCn
             __3 = UiLocalization.GetBetterMenuText(__3);
         }
 
-        private static void LocalizeTooltip(ref string __result) => __result = UiLocalization.GetBetterMenuText(__result);
+        private static void LocalizeTooltip(ref string __result)
+        {
+#if IL2CPP
+            if (_language == null) return;
+#endif
+            __result = UiLocalization.GetBetterMenuText(__result);
+        }
 
         private static void UseChineseFont(ref Font __result)
         {
-            if (JsoncLocalization.CurrentDisplayMode == LocalizationDisplayMode.English ||
-                (__result != null && __result.HasCharacter('汉') && __result.HasCharacter('设'))) return;
+            if (JsoncLocalization.CurrentDisplayMode == LocalizationDisplayMode.English) return;
+            if (!_fontProbeFailed && __result != null)
+            {
+                try { if (__result.HasCharacter('汉') && __result.HasCharacter('设')) return; }
+                catch (Exception ex)
+                {
+                    _fontProbeFailed = true;
+                    _log.LogWarning("Could not check BetterBepInEx font coverage: " + ex.Message);
+                }
+            }
             if (!_triedChineseFont)
             {
                 _triedChineseFont = true;
@@ -430,6 +511,11 @@ namespace ConfigurationManagerZhCn
         {
             var mode = JsoncLocalization.CurrentDisplayMode;
             if (_lastDisplayMode == mode) return;
+#if IL2CPP
+            if (_language == null || !Active) return;
+            _language.Apply(mode);
+            (_sayLabels?.GetValue(menu) as IDictionary)?.Clear();
+#endif
             var type = menu.GetType();
             if (MenuLabels.Count == 0)
                 foreach (var field in type.GetFields(BindingFlags.Static | BindingFlags.NonPublic)
@@ -460,15 +546,21 @@ namespace ConfigurationManagerZhCn
         private static void CaptureBlock(object __instance, int __0, bool __1)
         {
             var capturing = !__1 && TranslationPanel.CapturingMenuText;
+#if IL2CPP
+            // MenuLang already translates reset labels and tooltips as each row is drawn.
+            if (!capturing) return;
+#else
             var localizeResetLabel = Event.current.type == EventType.Repaint &&
                 JsoncLocalization.CurrentDisplayMode != LocalizationDisplayMode.English;
             if (!capturing && !localizeResetLabel) return;
+#endif
 
             var blocks = (IList)_blocks.GetValue(__instance);
             if (blocks == null || __0 < 0 || __0 >= blocks.Count) return;
             var block = blocks[__0];
             if (block == null || !_blockRow.DeclaringType.IsInstanceOfType(block)) return;
             var row = _blockRow.GetValue(block);
+#if !IL2CPP
             if (row != null && localizeResetLabel)
             {
                 var label = (GUIContent)_rowResetLabel?.GetValue(row);
@@ -481,8 +573,9 @@ namespace ConfigurationManagerZhCn
                 }
             }
             if (!capturing) return;
+#endif
 
-            var rect = GUILayoutUtility.GetLastRect();
+            var rect = WorkbenchGui.LastLayoutRect();
             if (row != null)
             {
                 rect.width = Mathf.Max(0, rect.width - (float)_valueWidth.GetValue(__instance));
@@ -497,7 +590,7 @@ namespace ConfigurationManagerZhCn
         }
 
         private static bool CapturePluginLabel(bool clicked) => TranslationPanel.CapturingMenuText
-            ? TranslationPanel.CapturePluginHeader(clicked, GUILayoutUtility.GetLastRect()) : clicked;
+            ? TranslationPanel.CapturePluginHeader(clicked, WorkbenchGui.LastLayoutRect()) : clicked;
 
         private static bool KeepMenuOpen(bool displaying) =>
             displaying || TranslationPanel.QueueBetterMenuEscape();

@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>ConfigurationManager.zh-cn.Tests</AssemblyName>
+    <GamePath Condition="'$(GamePath)' == ''">../../../../EFToffline - 5.0debug</GamePath>
+    <PluginAssemblyPath Condition="'$(PluginAssemblyPath)' == ''">../../bin/IL2CPP/Release/ConfigurationManager.zh-cn.dll</PluginAssemblyPath>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../BetterMenuCompatibilityTests.cs" />
+    <Reference Include="ConfigurationManager.zh-cn" HintPath="$(PluginAssemblyPath)" />
+    <Reference Include="BepInEx.Core" HintPath="$(GamePath)/BepInEx/core/BepInEx.Core.dll" />
+    <Reference Include="0Harmony" HintPath="$(GamePath)/BepInEx/core/0Harmony.dll" />
+    <Reference Include="Mono.Cecil" HintPath="$(GamePath)/BepInEx/core/Mono.Cecil.dll" />
+    <Content Include="../../zh-cn/UI.json" Link="zh-cn/UI.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

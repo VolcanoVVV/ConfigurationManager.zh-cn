@@ -1,0 +1,20 @@
+name: Translation components
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+            10.0.x
+      - run: ./tools/Verify-Foundation.ps1
+        shell: pwsh
+      - run: dotnet test Server/tests/SimpleTranslatorCS.Tests/SimpleTranslatorCS.Tests.csproj -c Release -p:SptTarget=4.0
+      - run: dotnet test Server/tests/SimpleTranslatorCS.Tests/SimpleTranslatorCS.Tests.csproj -c Release -p:SptTarget=4.1
+      - run: dotnet build tools/web-workbench/WebWorkbench.csproj -c Release

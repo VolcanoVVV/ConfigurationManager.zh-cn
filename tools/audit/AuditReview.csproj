@@ -8,7 +8,8 @@
   <Reference Include="BepInEx"><HintPath>../../../../EFToffline - 4.1debug/BepInEx/core/BepInEx.dll</HintPath></Reference>
   <Reference Include="UnityEngine"><HintPath>../../../../EFToffline - 4.1debug/EscapeFromTarkov_Data/Managed/UnityEngine.dll</HintPath></Reference>
   <Reference Include="UnityEngine.CoreModule"><HintPath>../../../../EFToffline - 4.1debug/EscapeFromTarkov_Data/Managed/UnityEngine.CoreModule.dll</HintPath></Reference>
-  <Reference Include="Newtonsoft.Json"><HintPath>../../../../EFToffline - 4.1debug/EscapeFromTarkov_Data/Managed/Newtonsoft.Json.dll</HintPath></Reference>
+  <Reference Include="ConfigurationManager.Json"><HintPath>../../Dependencies/ConfigurationManager.Json/ConfigurationManager.Json.dll</HintPath></Reference>
+  <Reference Include="Newtonsoft.Json" Aliases="legacyjson"><HintPath>../../../../EFToffline - 4.1debug/EscapeFromTarkov_Data/Managed/Newtonsoft.Json.dll</HintPath></Reference>
   <ProjectReference Include="../../tests/LocaleFixture/LocaleFixture.csproj" />
  </ItemGroup>
 </Project>

@@ -27,20 +27,26 @@ namespace ConfigurationManagerZhCn
                 ["Source"] = item.Source, ["Context"] = item.Context, ["Kind"] = item.Kind,
                 ["EntryKey"] = item.EntryKey, ["Field"] = item.Field, ["EnumType"] = item.EnumType,
                 ["EnumMember"] = item.EnumMember, ["PluginVersion"] = item.PluginVersion,
-                ["RecordedUtc"] = DateTime.UtcNow.ToString("O")
+                ["SemanticKey"] = item.SemanticKey, ["RecordedUtc"] = DateTime.UtcNow.ToString("O")
             };
         }
 
         internal static bool Matches(JToken record, TranslationWorkItem item)
         {
             return record != null && string.Equals((string)record["Source"], item.Source, StringComparison.Ordinal) &&
-                string.Equals((string)record["Context"], item.Context, StringComparison.Ordinal);
+                string.Equals((string)record["Context"], item.Context, StringComparison.Ordinal) &&
+                // Pre-upgrade dictionaries have no semantic revision. Never discard them solely for age.
+                ((string)record["SemanticKey"] == null || (string)record["SemanticKey"] == item.SemanticKey);
         }
 
         internal static bool CanDisplay(JObject sidecar, string layer, TranslationWorkItem item, string value = null)
         {
             var tracking = sidecar?["Tracking"];
             var record = tracking?[layer]?[item.Id];
+            // Legacy/automatic layers cannot supersede native text without a verified mixed-language decision.
+            if (TranslationFoundation.TextEligibility.HasHan(item.Source) &&
+                (record == null || (layer != "Manual" && (bool?)record["NonChinese"] != true &&
+                 !(layer == "AI" && (bool?)record["AiMixed"] == true && item.Decision.Action == TranslationFoundation.TextAction.Review)))) return false;
             if ((sidecar?["LayerTrackingRequired"] as JArray)?.Values<string>().Contains(layer) == true && record == null) return false;
             record = record ?? tracking?["Baseline"]?[item.Id] ?? tracking?["Removed"]?[item.Id];
             // Legacy translations have no historical source. Do not invent an old baseline.
@@ -59,23 +65,32 @@ namespace ConfigurationManagerZhCn
             foreach (var item in current) baseline[item.Id] = Describe(item);
         }
 
-        internal static void Record(JObject sidecar, string layer, TranslationWorkItem item, string value, string profile)
+        internal static void Record(JObject sidecar, string layer, TranslationWorkItem item, string value, string profile, bool explicitKeep = false)
         {
             var tracking = Object(sidecar, "Tracking");
             var records = Object(tracking, layer);
             if (string.IsNullOrWhiteSpace(value)) { records.Remove(item.Id); return; }
             var record = Describe(item);
             record["Profile"] = profile;
+            if (layer == "AI")
+            {
+                if (explicitKeep && value == item.Source) record["AiKeep"] = true;
+                if (item.Decision.Action == TranslationFoundation.TextAction.Review) record["AiMixed"] = true;
+            }
             record["TranslationHash"] = TranslationSafety.Hash(value.Trim());
             records[item.Id] = record;
             // Each layer retains its own source, so repairing AI never approves stale manual text.
             Object(tracking, "Baseline")[item.Id] = Describe(item);
         }
 
+        internal static bool EffectiveAi(JObject sidecar, TranslationWorkItem item, string value) =>
+            TranslationSafety.IsEffectiveTranslation(item, value) ||
+            (value != null && value == item.Source && (bool?)sidecar?["Tracking"]?["AI"]?[item.Id]?["AiKeep"] == true);
+
         internal static bool CanReuse(JObject sidecar, TranslationWorkItem item, string value, string profile)
         {
             var record = sidecar?["Tracking"]?["AI"]?[item.Id];
-            return TranslationSafety.IsEffectiveTranslation(item, value) && Matches(record, item) &&
+            return EffectiveAi(sidecar, item, value) && Matches(record, item) &&
                 (string)record["Profile"] == profile && (string)record["TranslationHash"] == TranslationSafety.Hash(value.Trim());
         }
 

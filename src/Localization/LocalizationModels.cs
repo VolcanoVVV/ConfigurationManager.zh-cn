@@ -24,6 +24,8 @@ namespace ConfigurationManagerZhCn
         internal string Guid;
         internal string PluginName;
         internal string PluginVersion;
+        internal int ConfigDefinitions, UnmatchedDefinitions, HiddenDefinitions;
+        internal bool AuditUnavailable;
         internal readonly List<SettingSnapshot> Settings = new List<SettingSnapshot>();
         internal readonly List<EnumValueSnapshot> EnumValues = new List<EnumValueSnapshot>();
         internal readonly List<CustomControlSnapshot> CustomControls = new List<CustomControlSnapshot>();
@@ -69,16 +71,23 @@ namespace ConfigurationManagerZhCn
                     .Where(group => group.Count() == 1).ToDictionary(group => group.Single(), group => group.Key, StringComparer.Ordinal);
                 foreach (var value in EnumValues)
                 {
-                    var item = TranslationWorkItem.ForEnum(Guid, value.TypeName, value.MemberName, value.MemberName,
+                    var item = TranslationWorkItem.ForEnum(Guid, value.TypeName, value.MemberName, value.Display ?? value.MemberName,
                         "枚举显示值；类型：" + value.TypeName + "；成员：" + value.MemberName);
                     aliases.TryGetValue(value.TypeName, out item.EnumAlias);
                     items.Add(item);
                 }
             }
-            if (scope.CustomControls)
-                items.AddRange(CustomControls.Where(value => !value.ExcludeFromBatch || includeCapturedDynamic).Select(value => TranslationWorkItem.ForCustom(
-                    Guid, value.SettingKey, value.OriginalText,
-                    "自定义控件；设置键：" + value.SettingKey)));
+            if (scope.CustomControls && CustomControls.Count > 0)
+            {
+                var owners = Settings.ToLookup(setting => setting.StorageKey, StringComparer.Ordinal);
+                foreach (var value in CustomControls.Where(control => !control.ExcludeFromBatch || includeCapturedDynamic))
+                {
+                    var item = TranslationWorkItem.ForCustom(Guid, value.SettingKey, value.OriginalText,
+                        "自定义控件；设置键：" + value.SettingKey);
+                    owners[value.SettingKey].FirstOrDefault()?.AttachContext(item);
+                    items.Add(item);
+                }
+            }
             foreach (var item in items)
             {
                 item.PluginName = PluginName;
@@ -91,6 +100,19 @@ namespace ConfigurationManagerZhCn
     internal sealed class SettingSnapshot
     {
         internal string StorageKey;
+        internal string DefinitionKey;
+        internal string ValueType;
+
+        // Keep dictionary keys stable. A semantic revision protects translations when
+        // a display alias stays the same but its backing config definition changes.
+        internal void AttachContext(TranslationWorkItem item)
+        {
+            item.OriginalSection = Category;
+            item.ValueType = ValueType;
+            if (item.Field == "DispName" || item.Kind == "Custom") item.RelatedDescription = Description;
+            item.SemanticKey = TranslationSafety.Hash(new JArray(item.PluginGuid, DefinitionKey ?? StorageKey,
+                Category, DispName, ValueType, Description).ToString(Newtonsoft.Json.Formatting.None));
+        }
         // Ambiguous display aliases must never select another setting's translation.
         internal bool HasAmbiguousLegacyKey;
         internal string Category;
@@ -103,8 +125,7 @@ namespace ConfigurationManagerZhCn
         {
             var item = TranslationWorkItem.ForSetting(guid, StorageKey, field, source, label + "；设置键：" + StorageKey);
             item.QualifiedSettingKey = QualifiedKey;
-            if (field != "Category") item.OriginalSection = Category;
-            if (field == "DispName") item.RelatedDescription = Description;
+            if (field != "Category") AttachContext(item);
             return item;
         }
     }
@@ -113,6 +134,7 @@ namespace ConfigurationManagerZhCn
     {
         internal string TypeName;
         internal string MemberName;
+        internal string Display;
     }
 
     internal sealed class CustomControlSnapshot
@@ -161,7 +183,7 @@ namespace ConfigurationManagerZhCn
                         previous.Kind != item.Kind || previous.EntryKey != item.EntryKey || previous.Field != item.Field ||
                         previous.EnumType != item.EnumType || previous.EnumMember != item.EnumMember ||
                         previous.OriginalSection != item.OriginalSection || previous.RelatedDescription != item.RelatedDescription ||
-                        previous.QualifiedSettingKey != item.QualifiedSettingKey ||
+                        previous.QualifiedSettingKey != item.QualifiedSettingKey || previous.SemanticKey != item.SemanticKey ||
                         previous.EnumAlias != item.EnumAlias ||
                         previous.PluginVersion != item.PluginVersion || previous.PluginName != item.PluginName)
                         throw new InvalidOperationException("Conflicting translation identity: " + item.Id);
@@ -195,6 +217,22 @@ namespace ConfigurationManagerZhCn
         internal string OriginalSection;
         internal string RelatedDescription;
         internal string QualifiedSettingKey;
+        internal string SemanticKey;
+        internal string GameDomain;
+        internal TranslationFoundation.TextDecision Decision => TranslationFoundation.TextEligibility.Decide(Source, Field ?? Kind, EnumType);
+        internal bool UnchangedKey(string value) => Kind == "Enum" && value == Source && Source == EnumMember &&
+            (EnumType == "UnityEngine.KeyCode" || EnumType == "ModifierKey" || (EnumType ?? "").EndsWith(".ModifierKey", StringComparison.Ordinal));
+        internal bool CanRequest(bool chinese = true, bool ai = false)
+        {
+            if (!TranslationFoundation.TextEligibility.Decide(Source, Field ?? Kind, EnumType, chinese).Allows(ai)) return false;
+            return !(new[] { PluginName, RelatedDescription, OriginalSection, Context, EntryKey, SemanticKey, BriefDescription, EnumType, EnumMember, ValueType, GameDomain })
+                .Any(TranslationFoundation.TextEligibility.Sensitive);
+        }
+        internal string ValueType;
+
+        internal bool SameRevision(TranslationWorkItem other) =>
+            other != null && PluginGuid == other.PluginGuid && Id == other.Id && Source == other.Source &&
+            Context == other.Context && SemanticKey == other.SemanticKey;
 
         internal string BriefDescription => RelatedDescription != null && RelatedDescription.Length > 480
             ? RelatedDescription.Substring(0, 480) + "…" : RelatedDescription;

@@ -21,6 +21,22 @@ internal static partial class Program
         Check(drawer.xMin >= 0f && drawer.xMax * scale <= 3840f && drawer.yMax * scale <= 2160f,
             "scaled BetterBepInEx drawer stays on screen at 4K");
 
+        Check(TranslationDrawerLayout.Ease(-1f) == 0f && TranslationDrawerLayout.Ease(2f) == 1f &&
+            TranslationDrawerLayout.Ease(.5f) == .5f, "transition clamps both endpoints");
+        foreach (var width in new[] { 640f, 1024f, 1920f })
+        {
+            var dock = TranslationDrawerLayout.Calculate(logical, width, 720f);
+            Check(TranslationDrawerLayout.Expand(dock, width, 720f, 0f) == dock, "zero progress preserves the dock");
+            var lastWidth = dock.width;
+            for (var step = 1; step <= 10; step++)
+            {
+                var bounds = TranslationDrawerLayout.Expand(dock, width, 720f, step / 10f);
+                Check(bounds.width >= lastWidth && bounds.xMin >= 7.99f && bounds.yMin >= 7.99f &&
+                    bounds.xMax <= width - 7.99f && bounds.yMax <= 712.01f, "animated drawer fits the logical screen");
+                lastWidth = bounds.width;
+            }
+            Check((lastWidth >= TranslationDrawerLayout.SplitWidth) == (width > 800f), "small screens keep a single column");
+        }
         foreach (var factor in new[] { 1f, 1.5f, 2f, 3f })
         {
             var button = new Rect(324, 300, 280, 20);

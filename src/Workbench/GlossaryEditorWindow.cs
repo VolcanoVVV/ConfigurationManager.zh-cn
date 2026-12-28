@@ -38,7 +38,7 @@ namespace ConfigurationManagerZhCn
         }
         internal static void SyncLayout()
         {
-            if (_pending != null) { var action = _pending; _pending = null; Attempt(action); GUI.FocusControl(null); }
+            if (_pending != null) { var action = _pending; _pending = null; Attempt(action); WorkbenchGui.FocusControl(null); }
             if (_requestedVisible && _session == null)
             {
                 Attempt(() =>
@@ -96,34 +96,38 @@ namespace ConfigurationManagerZhCn
         internal static void Draw()
         {
             GUILayout.Window(WindowId, _rect, (GUI.WindowFunction)DrawContents, GUIContent.none, GUI.skin.window);
-            GUI.BringWindowToFront(WindowId);
+            WorkbenchGui.BringWindowToFront(WindowId);
         }
         private static void DrawContents(int id)
         {
-            GUILayout.Label("本地 F12 AI 术语表", TranslationPanelTheme.Title);
-            GUILayout.Label("只编辑本机 F12 参照表；服务端游戏文本使用服务器自己的表，玩家不能通过此窗口改写。", TranslationPanelTheme.Muted);
+            TranslationPanel.DrawDialogHeading("本机术语表", "仅编辑本机 F12 术语，服务端使用独立术语表。");
+            var narrow = _rect.width < 540f;
             _scroll = GUILayout.BeginScrollView(_scroll, false, false, GUILayout.ExpandHeight(true));
             GUILayout.BeginVertical(GUILayout.Width(Math.Max(1f, _rect.width - 64f)));
-            GUILayout.Label(ClientGlossary.FilePath, TranslationPanelTheme.Muted);
-            GUILayout.Label("仅发送当前原文命中的词条；实际字符预算还受任务输入预算的 10% 限制。字符数不等于 token 数。", TranslationPanelTheme.Muted);
+            GUILayout.BeginVertical(TranslationPanelTheme.Inset);
+            GUILayout.Label(TranslationPanel.Content("匹配预算", "只发送命中词条，最多占任务输入预算的 10%。字符数不等于 token 数。"), TranslationPanelTheme.Section);
             var document = _session == null ? null : _session.Document;
             if (!_rawMode && document != null)
             {
-                var enabled = TranslationPanelTheme.Toggle(document.Enabled, "启用术语参考（关闭不删除词条）");
+                var enabled = TranslationPanelTheme.Toggle(document.Enabled, "启用术语参考");
                 if (enabled != document.Enabled) { document.Enabled = enabled; MarkDirty(); }
                 GUILayout.BeginHorizontal();
-                GUILayout.Label("参考字符上限 0–2000", GUILayout.Width(160f));
+                GUILayout.Label(TranslationPanel.Content("字符上限", "0–2000"), GUILayout.Width(80f));
                 var characters = GUILayout.TextField(_characters, GUILayout.Width(72f));
-                GUILayout.Label("条目上限 0–64", GUILayout.Width(118f));
+                if (narrow) { GUILayout.EndHorizontal(); GUILayout.BeginHorizontal(); }
+                GUILayout.Label(TranslationPanel.Content("条目上限", "0–64"), GUILayout.Width(80f));
                 var entries = GUILayout.TextField(_entries, GUILayout.Width(60f));
                 GUILayout.EndHorizontal();
                 if (characters != _characters || entries != _entries) { _characters = characters; _entries = entries; MarkDirty(); }
+                GUILayout.EndVertical();
+                GUILayout.BeginVertical(TranslationPanelTheme.Inset);
+                GUILayout.Label("术语库 · " + document.Rows.Count + " 条", TranslationPanelTheme.Section);
                 GUILayout.BeginHorizontal();
                 GUILayout.Label("搜索", GUILayout.Width(42f));
-                _search = GUILayout.TextField(_search);
+                _search = GUILayout.TextField(_search, GUILayout.MinWidth(0f));
                 if (GUILayout.Button("新增词条", GUILayout.Width(90f))) Queue(() => { document.Rows.Add(new GlossaryRow()); _search = ""; _page = (document.Rows.Count - 1) / PageSize; MarkDirty(); });
                 GUILayout.EndHorizontal();
-                GUILayout.Label("启用 / 原文（最多80字符） / 译文（最多120字符）", TranslationPanelTheme.Muted);
+                GUILayout.Label(TranslationPanel.Content("启用  /  原文  /  译文", "原文最多 80 字符，译文最多 120 字符"), TranslationPanelTheme.Caption);
                 foreach (var row in _pageRows)
                 {
                     GUILayout.BeginHorizontal();
@@ -137,10 +141,12 @@ namespace ConfigurationManagerZhCn
                 }
                 GUILayout.BeginHorizontal();
                 if (GUILayout.Button("上一页")) Queue(() => _page = Math.Max(0, _page - 1));
-                GUILayout.Label((_page + 1) + " / " + _pages + " 页 · 共 " + document.Rows.Count + " 条", GUILayout.Width(190f));
+                GUILayout.Label((_page + 1) + " / " + _pages, TranslationPanelTheme.Caption, GUILayout.MinWidth(0f));
                 if (GUILayout.Button("下一页")) Queue(() => _page = Math.Min(_pages - 1, _page + 1));
                 GUILayout.EndHorizontal();
-                GUILayout.Label("匹配预览（点击时读取草稿与任务预算，不调用 API）", TranslationPanelTheme.Section);
+                GUILayout.EndVertical();
+                GUILayout.BeginVertical(TranslationPanelTheme.Inset);
+                GUILayout.Label(TranslationPanel.Content("匹配预览", "本机预览，不调用 API。"), TranslationPanelTheme.Section);
                 _previewSource = GUILayout.TextArea(_previewSource, GUILayout.MinHeight(45f));
                 if (GUILayout.Button("预览将附加的术语")) Attempt(() =>
                 {
@@ -158,40 +164,44 @@ namespace ConfigurationManagerZhCn
                 if (raw != _raw) { _raw = raw; MarkDirty(); }
                 if (GUILayout.Button("从文本框导入修复草稿")) Queue(() => { if (_session == null) throw new IOException("请先修复无法读取的文件，再重新打开窗口。"); Import(_raw); });
             }
+            GUILayout.EndVertical();
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("从剪贴板导入草稿")) Queue(() =>
+            if (GUILayout.Button(TranslationPanel.Content("导入", "从剪贴板导入 TSV 草稿"), TranslationPanelTheme.Nav, GUILayout.MinWidth(0f))) Queue(() =>
             {
                 if (_session == null) throw new IOException("原文件不可读取，请先修复文件。");
                 if (_dirty) throw new IOException("有未保存草稿，请先保存或关闭并放弃，再导入。");
                 Import(GUIUtility.systemCopyBuffer);
             });
-            if (GUILayout.Button("导出到剪贴板")) Attempt(() =>
+            if (GUILayout.Button(TranslationPanel.Content("导出", "将 TSV 复制到剪贴板"), TranslationPanelTheme.Nav, GUILayout.MinWidth(0f))) Attempt(() =>
             {
                 ValidateSettings(); GUIUtility.systemCopyBuffer = document.Serialize(); _status = "已复制有效 TSV；未写入文件。";
             });
-            if (GUILayout.Button("定位文件")) Attempt(() => FileLocationOpener.Open(ClientGlossary.FilePath));
+            if (GUILayout.Button(TranslationPanel.Content("定位", ClientGlossary.FilePath), TranslationPanelTheme.Nav, GUILayout.MinWidth(0f))) Attempt(() => FileLocationOpener.Open(ClientGlossary.FilePath));
             GUILayout.EndHorizontal();
             GUILayout.EndVertical();
             GUILayout.EndScrollView();
+            GUILayout.BeginVertical(TranslationPanelTheme.Toolbar);
             GUILayout.Label((_dirty ? "有未保存更改。 " : "") + _status, TranslationPanelTheme.Muted);
             if (_confirmForLayout)
             {
-                GUILayout.Label("关闭前处理未保存草稿：", TranslationPanelTheme.Notice);
+                GUILayout.Label("关闭前保存草稿？", TranslationPanelTheme.Caption);
                 GUILayout.BeginHorizontal();
-                if (GUILayout.Button("保存并关闭")) Queue(() => { Save(); _confirmClose = false; Suspend(); });
-                if (GUILayout.Button("放弃并关闭")) Queue(() => { _session.Reload(); LoadDraft(); Suspend(); });
-                if (GUILayout.Button("继续编辑")) Queue(() => _confirmClose = false);
+                if (GUILayout.Button(TranslationPanel.Content("保存关闭", "保存并关闭"), TranslationPanelTheme.Nav, GUILayout.MinWidth(0f))) Queue(() => { Save(); _confirmClose = false; Suspend(); });
+                if (GUILayout.Button(TranslationPanel.Content("放弃关闭", "放弃并关闭"), TranslationPanelTheme.Nav, GUILayout.MinWidth(0f))) Queue(() => { _session.Reload(); LoadDraft(); Suspend(); });
+                if (GUILayout.Button(TranslationPanel.Content("继续编辑", "继续编辑"), TranslationPanelTheme.Nav, GUILayout.MinWidth(0f))) Queue(() => _confirmClose = false);
                 GUILayout.EndHorizontal();
             }
             else
             {
                 GUILayout.BeginHorizontal();
-                if (GUILayout.Button("校验草稿")) Attempt(() => { ValidateSettings(); _status = "校验通过，尚未保存。"; });
+                if (GUILayout.Button(TranslationPanel.Content("校验", "校验草稿"), TranslationPanelTheme.Nav, GUILayout.MinWidth(0f))) Attempt(() => { ValidateSettings(); _status = "校验通过，尚未保存。"; });
                 if (GUILayout.Button("保存", TranslationPanelTheme.Primary)) Attempt(Save);
-                if (GUILayout.Button("重新读取文件")) Queue(() => { if (_dirty) throw new IOException("有未保存草稿，请先导出或关闭并放弃。"); _session.Reload(); LoadDraft(); });
-                if (GUILayout.Button("关闭")) RequestClose();
+                if (GUILayout.Button(TranslationPanel.Content("重读", "重新读取文件"), TranslationPanelTheme.Nav, GUILayout.MinWidth(0f))) Queue(() => { if (_dirty) throw new IOException("有未保存草稿，请先导出或关闭并放弃。"); _session.Reload(); LoadDraft(); });
+                if (GUILayout.Button(TranslationPanel.Content("关闭", "关闭"), TranslationPanelTheme.Nav, GUILayout.MinWidth(0f))) RequestClose();
                 GUILayout.EndHorizontal();
             }
+            GUILayout.EndVertical();
+            TranslationPanel.DrawTooltip(_rect);
         }
     }
 }

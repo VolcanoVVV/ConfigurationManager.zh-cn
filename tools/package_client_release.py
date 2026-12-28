@@ -17,13 +17,14 @@ _content_spec = importlib.util.spec_from_file_location('client_release_content',
 CONTENT = importlib.util.module_from_spec(_content_spec)
 _content_spec.loader.exec_module(CONTENT)
 GAME_ROOT = ROOT.parent.parent
-DEPENDENCY = ROOT / 'Dependencies/Newtonsoft.Json/Newtonsoft.Json.dll'
-PIN = ROOT / 'Dependencies/Newtonsoft.Json/manifest.json'
+DEPENDENCY = ROOT / 'Dependencies/ConfigurationManager.Json/ConfigurationManager.Json.dll'
+PIN = ROOT / 'Dependencies/ConfigurationManager.Json/manifest.json'
 PROBE_PROJECT = ROOT / 'tools/DependencyProbe/DependencyProbe.csproj'
 PROBE = ROOT / 'tools/DependencyProbe/bin/Release/net8.0/DependencyProbe.dll'
 DOTNET = shutil.which('dotnet') or str(Path(os.environ.get('ProgramFiles', 'C:/Program Files')) / 'dotnet/dotnet.exe')
-PAYLOAD = 'Dependencies/Newtonsoft.Json/Newtonsoft.Json.dll'
-ACTIVE_JSON = 'BepInEx/plugins/Newtonsoft.Json.dll'
+PAYLOAD = 'Dependencies/ConfigurationManager.Json/ConfigurationManager.Json.dll'
+ACTIVE_JSON = 'BepInEx/plugins/ConfigurationManager.Json.dll'
+JSON_ASSEMBLY = 'ConfigurationManager.Json'
 PLUGIN = 'BepInEx/plugins/ConfigurationManager.zh-cn.dll'
 RUNTIMES = ('Mono-SPT4x', 'IL2CPP-SPT5.0be')
 MONO_HOSTS = (('3.11', '3.11.0'), ('4.0', '4.0'), ('4.1', '4.1'))
@@ -51,19 +52,25 @@ def metadata(paths: list[Path]) -> list[dict]:
     return json.loads(result.stdout)
 
 def validate_json(info: dict, reference: dict | None = None) -> None:
-    reference = reference or {'Version': '13.0.0.0', 'Token': '30ad4fe6b2a6aeed'}
-    if (info['Name'] != 'Newtonsoft.Json' or info['Version'] != reference['Version'] or
-        info['PublicKeyToken'] != reference['Token'] or info['IsInterop'] or not info['HasJsonApi'] or
+    reference = reference or {'Name': JSON_ASSEMBLY, 'Version': '13.0.0.0', 'Token': 'null'}
+    expected_token = reference['Token'] or 'null'
+    if (info['Name'] != reference['Name'] or info['Version'] != reference['Version'] or
+        info['PublicKeyToken'] != expected_token or info['IsInterop'] or not info['HasJsonApi'] or
         info['TargetFramework'] != '.NETStandard,Version=v2.0'):
-        raise ValueError('Incompatible CLR Newtonsoft.Json (interop proxies are forbidden): ' + info['Path'])
+        raise ValueError('Incompatible private JSON assembly (interop proxies are forbidden): ' + info['Path'])
 
-def validate_plugin(info: dict, runtime: str) -> dict:
-    expected = '.NETFramework,Version=v4.7.1' if runtime == RUNTIMES[0] else '.NETCoreApp,Version=v6.0'
-    if info['Name'] != 'ConfigurationManager.zh-cn' or info['TargetFramework'] != expected or info['IsInterop'] != (runtime == RUNTIMES[1]):
+def validate_plugin(info: dict, runtime: str, *, inspect_legacy: bool = False) -> dict:
+    if runtime == RUNTIMES[0]:
+        frameworks = {'.NETFramework,Version=v4.7.1'}
+    else:
+        frameworks = {'.NETCoreApp,Version=v10.0'}
+        if inspect_legacy:
+            frameworks.add('.NETCoreApp,Version=v6.0')
+    if info['Name'] != 'ConfigurationManager.zh-cn' or info['TargetFramework'] not in frameworks or info['IsInterop'] != (runtime == RUNTIMES[1]):
         raise ValueError('Plugin binary/runtime mismatch: ' + runtime)
-    references = [item for item in info['References'] if item['Name'] == 'Newtonsoft.Json']
-    if len(references) != 1 or references[0]['Token'] != '30ad4fe6b2a6aeed':
-        raise ValueError('Client must reference exactly one signed CLR Newtonsoft.Json')
+    references = [item for item in info['References'] if item['Name'] == JSON_ASSEMBLY]
+    if len(references) != 1 or references[0]['Token'] not in ('null', ''):
+        raise ValueError('Client must reference exactly one private JSON assembly')
     return references[0]
 
 def preflight(runtime: str, binary_dir: Path, game_root: Path = GAME_ROOT) -> dict:
@@ -71,7 +78,7 @@ def preflight(runtime: str, binary_dir: Path, game_root: Path = GAME_ROOT) -> di
         raise ValueError('Unknown client runtime: ' + runtime)
     pin = json.loads(PIN.read_text(encoding='utf-8-sig'))
     if sha(DEPENDENCY.read_bytes()) != pin['sha256']:
-        raise ValueError('Vendored Newtonsoft.Json checksum does not match its manifest')
+        raise ValueError('Private JSON assembly checksum does not match its manifest')
     dependency, plugin = metadata([DEPENDENCY, binary_dir / 'ConfigurationManager.zh-cn.dll'])
     reference = validate_plugin(plugin, runtime)
     validate_json(dependency, reference)
@@ -89,18 +96,19 @@ def preflight(runtime: str, binary_dir: Path, game_root: Path = GAME_ROOT) -> di
             # Chainloader compares major/minor/build and ignores the fourth version component.
             if loader['Name'] != 'BepInEx' or target[0] != 5 or current[0] != target[0] or target[1:3] > current[1:3]:
                 raise ValueError(f'Mono client targets BepInEx {loader_ref}, incompatible with SPT {version} loader {loader["Version"]}')
-            validate_json(info, reference)
-            hosts.append({'spt': version, 'path': 'EscapeFromTarkov_Data/Managed/Newtonsoft.Json.dll', 'sha256': sha(path.read_bytes())})
+            validate_json(info, {'Name': 'Newtonsoft.Json', 'Version': '13.0.0.0', 'Token': '30ad4fe6b2a6aeed'})
+        hosts.append({'spt': version, 'path': 'EscapeFromTarkov_Data/Managed/Newtonsoft.Json.dll', 'sha256': sha(path.read_bytes())})
     return {'runtime': runtime, 'pluginVersion': plugin['Version'], 'pluginMvid': plugin['Mvid'],
         'pluginSha256': sha((binary_dir / 'ConfigurationManager.zh-cn.dll').read_bytes()), 'newtonsoft': {
+        'assemblyName': dependency['Name'], 'fileName': DEPENDENCY.name,
         'version': dependency['Version'], 'token': dependency['PublicKeyToken'], 'packageVersion': pin['packageVersion'],
         'framework': dependency['TargetFramework'], 'sha256': pin['sha256']}, 'providedByHosts': hosts,
-        'policy': 'Use the game-provided Mono assembly; install fallback only if absent. IL2CPP requires the bundled CLR copy in plugins, never interop.'}
+        'policy': 'Use the private ConfigurationManager.Json assembly in both client runtimes; never use the game interop proxy or register Newtonsoft.Json.'}
 
 def archive_layout(names: list[str]) -> tuple[str, dict]:
     candidates = [(language, CONTENT.layout(language)) for language in CONTENT.ARCHIVE_LANGUAGES]
     candidates.append(('legacy', dict(manifest='DEPENDENCIES.txt', payload=PAYLOAD,
-        script='Check-Dependencies.ps1', license='Dependencies/Newtonsoft.Json/LICENSE.md')))
+        script='Check-Dependencies.ps1', license='Dependencies/ConfigurationManager.Json/LICENSE.md')))
     found = [(language, paths) for language, paths in candidates if paths['manifest'] in names]
     if len(found) != 1:
         raise ValueError('Missing or ambiguous package manifest')
@@ -120,7 +128,7 @@ def workbench_paths(language: str, layout_version: int = CONTENT.LAYOUT_VERSION)
 def workbench_files(host_dir: Path) -> dict[str, bytes]:
     root, names = CONTENT.web_payload()
     files = {root + name: (host_dir / name).read_bytes() for name in names}
-    if files[CONTENT.WEB_INSTALL_DIR + 'Newtonsoft.Json.dll'] != DEPENDENCY.read_bytes():
+    if files[CONTENT.WEB_INSTALL_DIR + 'ConfigurationManager.Json.dll'] != DEPENDENCY.read_bytes():
         raise ValueError('The web workbench must include the pinned CLR dependency')
     return files
 
@@ -153,7 +161,7 @@ def inspect_client_package(path: Path) -> dict:
                 raise ValueError('Current client packages require separate web distribution')
             web_root, web_names = CONTENT.web_payload(layout_version)
             expected = required | {'BepInEx/plugins/zh-cn/glossary/eft.zh-CN.example.tsv'}
-            if manifest['runtime'] == RUNTIMES[1]: expected.add(ACTIVE_JSON)
+            expected.add(ACTIVE_JSON)
             translations = 'BepInEx/plugins/zh-cn/translations/'
             if layout_version >= CONTENT.FLAT_TRANSLATIONS_LAYOUT_VERSION:
                 expected.add(translations)
@@ -169,7 +177,7 @@ def inspect_client_package(path: Path) -> dict:
                 if (not isinstance(web_hashes, dict) or set(web_hashes) != workbench_paths(language, layout_version) or
                         any(sha(archive.read(name)) != digest for name, digest in web_hashes.items())):
                     raise ValueError('Web workbench build identity does not match its manifest')
-                if archive.read(web_root + 'Newtonsoft.Json.dll') != archive.read(paths['payload']):
+                if archive.read(web_root + 'ConfigurationManager.Json.dll') != archive.read(paths['payload']):
                     raise ValueError('Web workbench dependency differs from verified payload')
         pin = json.loads(PIN.read_text(encoding='utf-8-sig'))
         if manifest['newtonsoft']['sha256'] != pin['sha256']:
@@ -177,9 +185,9 @@ def inspect_client_package(path: Path) -> dict:
         runtime = manifest['runtime']
         if runtime not in RUNTIMES:
             raise ValueError('Unknown archive runtime')
-        active = [name for name in names if name.lower().startswith('bepinex/') and name.lower().endswith('/newtonsoft.json.dll')]
-        if active != ([ACTIVE_JSON] if runtime == RUNTIMES[1] else []):
-            raise ValueError('Wrong active Newtonsoft layout; Mono must not shadow the game and IL2CPP must include CLR plugins copy')
+        active = [name for name in names if name.lower().startswith('bepinex/') and name.lower().endswith('/configurationmanager.json.dll')]
+        if active != [ACTIVE_JSON]:
+            raise ValueError('Wrong active private JSON layout; both runtimes must use the isolated assembly')
         json_files = {name for name in names if name.lower().endswith(('.json', '.jsonc'))}
         if json_files != json_files_expected:
             raise ValueError('Unexpected runtime JSON/config/private metadata in client package')
@@ -189,14 +197,14 @@ def inspect_client_package(path: Path) -> dict:
             raise ValueError('Personal glossary in package')
         if sha(archive.read(paths['payload'])) != manifest['newtonsoft']['sha256']:
             raise ValueError('Bundled dependency hash mismatch')
-        if runtime == RUNTIMES[1] and archive.read(ACTIVE_JSON) != archive.read(paths['payload']):
+        if archive.read(ACTIVE_JSON) != archive.read(paths['payload']):
             raise ValueError('Active dependency differs from verified payload')
         with tempfile.TemporaryDirectory(prefix='cm-package-verify-') as folder:
-            probe_paths = [Path(folder) / 'Newtonsoft.Json.dll', Path(folder) / 'ConfigurationManager.zh-cn.dll']
+            probe_paths = [Path(folder) / 'ConfigurationManager.Json.dll', Path(folder) / 'ConfigurationManager.zh-cn.dll']
             for source, target in zip((paths['payload'], PLUGIN), probe_paths):
                 target.write_bytes(archive.read(source))
             dependency, plugin = metadata(probe_paths)
-            reference = validate_plugin(plugin, runtime)
+            reference = validate_plugin(plugin, runtime, inspect_legacy=True)
             if manifest.get('pluginMvid', plugin['Mvid']) != plugin['Mvid'] or manifest.get('pluginSha256', sha(archive.read(PLUGIN))) != sha(archive.read(PLUGIN)):
                 raise ValueError('Client build identity does not match its manifest')
             validate_json(dependency, reference)
@@ -225,8 +233,7 @@ def client_package(runtime: str, binary_dir: Path, output: Path, game_root: Path
                 paths['license']: DEPENDENCY.parent / 'LICENSE.md', 'BepInEx/plugins/zh-cn/UI.json': ROOT / 'zh-cn/UI.json',
                 paths['agent']: ROOT / f'docs/AI_AGENT_GUIDE.{language}.md',
                 'BepInEx/plugins/zh-cn/glossary/eft.zh-CN.example.tsv': ROOT / 'zh-cn/glossary/eft.zh-CN.example.tsv'}
-            if runtime == RUNTIMES[1]:
-                sources[ACTIVE_JSON] = DEPENDENCY
+            sources[ACTIVE_JSON] = DEPENDENCY
             for target, source in sources.items():
                 archive.writestr(target, source.read_bytes())
             script = (ROOT / 'tools/Check-Dependencies.ps1').read_text(encoding='utf-8-sig').replace("'DEPENDENCIES.txt'", repr(Path(paths['manifest']).name))
@@ -258,7 +265,7 @@ def web_package(output: Path) -> Path:
              CONTENT.WEB_NAME + '.exe': (WEB_DIST / 'launcher' / (CONTENT.WEB_NAME + '.exe')).read_bytes(),
              '网页工作台安装说明.txt': CONTENT.web_installation().encode('utf-8-sig'),
              CONTENT.WEB_INSTALL_DIR + 'eft.zh-CN.example.tsv': (ROOT / 'zh-cn/glossary/eft.zh-CN.example.tsv').read_bytes(),
-             CONTENT.WEB_INSTALL_DIR + '说明与工具/Newtonsoft.Json-许可证.md': (DEPENDENCY.parent / 'LICENSE.md').read_bytes()}
+             CONTENT.WEB_INSTALL_DIR + '说明与工具/ConfigurationManager.Json-许可证.md': (DEPENDENCY.parent / 'LICENSE.md').read_bytes()}
     with tempfile.TemporaryDirectory(prefix='.web-package-', dir=output) as folder:
         inherit_release_permissions(Path(folder))
         candidate = Path(folder) / destination.name
@@ -284,7 +291,7 @@ def main() -> None:
         raise ValueError('Client release output must stay inside the client releases directory')
     if not args.no_build and args.target != 'web':
         subprocess.run([DOTNET, 'msbuild', str(ROOT / 'ConfigurationManager.zh-cn.csproj'), '/p:Configuration=Release', '/v:minimal', '/nologo'], check=True)
-        subprocess.run([DOTNET, 'build', str(ROOT / 'ConfigurationManager.zh-cn.IL2CPP.csproj'), '--no-restore', '-c', 'Release', '-v:q'], check=True)
+        subprocess.run([DOTNET, 'build', str(ROOT / 'ConfigurationManager.zh-cn.IL2CPP.csproj'), '-c', 'Release', '-v:q'], check=True)
     if not args.no_build and args.target != 'client':
         publish_web()
     languages = CONTENT.LANGUAGES if args.language == 'all' else (args.language,)

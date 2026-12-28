@@ -14,13 +14,16 @@ internal static partial class Program
             "5.0 BE SPTushonka transport is discovered without a hard dependency");
         var item = Item("Use {0} with F1", "Exchange");
         var pack = new TranslationExchange(); pack.Local.Add(item);
-        Check(pack.Prompt().Contains("t0001") && !pack.Prompt().Contains(item.PluginGuid), "web prompt uses temporary IDs, excludes credentials and local paths");
-        Check(pack.Parse("```json\n{\"t0001\":\"使用 {0} 与 F1\"}\n```", false)[item.Id] == "使用 {0} 与 F1", "web JSON round trip validates protected markers");
-        Reject(() => pack.Parse("{\"t0001\":\"使用 F1\"}", false), "web import rejects changed placeholders");
+        var id = TranslationSafety.ExchangeIds(pack.Local, false, null)[0];
+        Check(pack.Prompt().Contains(id) && !pack.Prompt().Contains(item.PluginGuid), "web prompt uses temporary IDs, excludes credentials and local paths");
+        Check(pack.Parse("```json\n{\"" + id + "\":\"使用 {0} 与 F1\"}\n```", false)[item.Id] == "使用 {0} 与 F1", "web JSON round trip validates protected markers");
+        Reject(() => pack.Parse("{\"" + id + "\":\"使用 F1\"}", false), "web import rejects changed placeholders");
         Reject(() => pack.Parse("{\"t0002\":\"译文\"}", false), "web import rejects invented IDs");
-        Reject(() => pack.Parse("{\"t0001\":\"甲\",\"t0001\":\"乙\"}", false), "web import rejects duplicate JSON keys");
-        Reject(() => pack.Parse("{\"t0001\":\"Use {0} with F1\"}", false), "web echo needs intentional retain-original action");
-        Check(pack.Parse("{\"t0001\":\"Use {0} with F1\"}", true).Count == 1, "intentional proper names can retain their original source");
+        Reject(() => pack.Parse("{\"" + id + "\":\"甲\",\"" + id + "\":\"乙\"}", false), "web import rejects duplicate JSON keys");
+        Reject(() => pack.Parse("{\"" + id + "\":\"Use {0} with F1\"}", false), "web echo needs intentional retain-original action");
+        Check(pack.Parse("{\"" + id + "\":\"Use {0} with F1\"}", true).Count == 1, "intentional proper names can retain their original source");
+        var other = new TranslationExchange(); other.Local.Add(Item(item.Source, "AnotherSetting"));
+        Reject(() => other.Parse("{\"" + id + "\":\"使用 {0} 与 F1\"}", false), "other batch with identical text rejects old IDs");
         var options = new AiExecutionOptions { MaxRequests = 1 }; options.Budget.Reserve(1, 2000, 256, "");
         Reject(() => options.Budget.Reserve(1, 2000, 256, ""), "request budget counts every attempted call");
         var ledger = new TranslationFoundation.PaidApiBudget();
@@ -30,10 +33,14 @@ internal static partial class Program
         ledger = new TranslationFoundation.PaidApiBudget();
         hold = ledger.Reserve(10, 600, 256, "hello");
         ledger.Complete(hold, 30, 20, true);
-        Check(ledger.Reserve(10, 600, 256, "hello") == hold, "complete usage frees unused reservation");
+        Reject(() => ledger.Reserve(10, 600, 256, "hello"), "identical payload cannot be billed twice in a task");
+        Check(ledger.Reserve(10, 600, 256, "other") == hold, "complete usage frees unused reservation");
         var failures = new TranslationFoundation.PaidApiBudget();
-        for (var i = 0; i < 4; i++) failures.Complete(failures.Reserve(100, 0, 256, ""), null, null, false);
-        Reject(() => failures.Reserve(100, 0, 256, ""), "four unsuccessful sends trip the circuit breaker");
+        var held = failures.Reserve(100, 0, 256, "first");
+        Reject(() => failures.Reserve(100, 0, 256, "parallel"), "only one in-flight request per budget");
+        failures.Complete(held, 0, 0, false);
+        Check(failures.Tokens == held, "failed zero usage cannot reduce the budget");
+        Reject(() => failures.Reserve(100, 0, 256, ""), "first failed send stops the task");
         var type = typeof(TranslationClients).Assembly.GetType("TranslationFoundation.TranslationRequestPolicy");
         var parameters = type.GetMethod("Parameters", BindingFlags.NonPublic | BindingFlags.Static);
         var values = JObject.FromObject(parameters.Invoke(null, new object[] { "https://api.deepseek.com/chat/completions", "deepseek-flash", "auto", "off", 4096, true }));
@@ -55,14 +62,31 @@ internal static partial class Program
                 "AI budget stops before second paid request and preserves first result");
             TranslationClients.ClearAiRequestCache();
             var goodReply = server.Reply;
+            foreach (var status in new[] { 429, 503, 408 })
+            {
+                before = server.Requests.Count;
+                server.Reply = request => (status, "provider fault");
+                var stopped = await TranslationClients.TranslateAiAsync(items, new TranslationProviderDefinition { Name = "Fixture", ApiKeyRequired = false },
+                    server.Url, "model", "", "zh", "reject-" + status, 1, 12000, 3, 10, null, CancellationToken.None,
+                    options: new AiExecutionOptions { RequestDelayMs = 0 });
+                Check(server.Requests.Count - before == 1 && stopped.StopReason != null && stopped.Failures.Count == 2, "no retries or following batches on " + status);
+            }
+            server.Reply = _ => (200, new JObject { ["choices"] = new JArray(new JObject { ["message"] = new JObject {
+                ["content"] = "{\"t0001\":{\"action\":\"keep\"},\"t0002\":{\"action\":\"skip\"}}" } }) }.ToString(Newtonsoft.Json.Formatting.None));
+            before = server.Requests.Count;
+            var fixture = new TranslationProviderDefinition { Name = "Fixture", ApiKeyRequired = false };
+            var judged = await TranslationClients.TranslateAiAsync(items, fixture, server.Url, "model", "", "zh", "decide", 10, 12000, 3, 10, null, CancellationToken.None);
+            var kept = await TranslationClients.TranslateAiAsync(new[] { items[0] }, fixture, server.Url, "model", "", "zh", "decide", 10, 12000, 3, 10, null, CancellationToken.None);
+            Check(server.Requests.Count - before == 1 && judged.Values[items[0].Id] == items[0].Source && kept.Values.Count == 1 &&
+                judged.Failures.ContainsKey(items[1].Id), "AI keep caches, skip remains pending, no separate classification request");
             server.Reply = request => ((JArray)JObject.Parse((string)JObject.Parse(request.Body)["messages"][1]["content"])["items"]).Count > 1
                 ? (413, "too large") : goodReply(request);
             before = server.Requests.Count;
             partial = await TranslationClients.TranslateAiAsync(items, new TranslationProviderDefinition { Name = "Fixture", ApiKeyRequired = false }, server.Url,
                 "model", "", "zh", "split-budget", 40, 12000, 0, 10, null, CancellationToken.None,
                 options: new AiExecutionOptions { MaxRequests = 2, RequestDelayMs = 0 });
-            Check(server.Requests.Count - before == 2 && partial.Values.Count == 1 && partial.Failures.Count == 1,
-                "successful split half survives budget stop before the second half");
+            Check(server.Requests.Count - before == 1 && partial.Values.Count == 0 && partial.Failures.Count == 2 && partial.StopReason != null,
+                "413 cannot spawn extra billable requests");
             TranslationClients.ClearAiRequestCache();
             server.Reply = _ => (200, "{\"choices\":[{\"finish_reason\":\"length\",\"message\":{\"content\":\"{}\"}}]}");
             before = server.Requests.Count;

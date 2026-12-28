@@ -32,7 +32,7 @@
 
 - 兼容的 SimpleTranslatorCS 服务端才会显示「服务端游戏文本」。缺失或不兼容时仍可使用本机 F12 功能。Fika 场景在游戏内验证当前服务端的管理员密钥后解锁相关操作，网页投稿经游戏会话确认及服务端审核。
 - 配套服务端更新后，正式译文同步由发布通知触发。新版空闲时无 `/simpletranslator/v1/workbench/live` 轮询，保留手动拉取。
-- Mono 使用 SPT 3.11 对应的 BepInEx 5.4.22 基线，减少旧版加载器的新版本依赖警告。IL2CPP 版使用对应 BepInEx 6 和随包提供的 CLR Newtonsoft.Json。此 Release 提供客户端，服务端游戏文本使用对应 SPT 版本的 SimpleTranslatorCS 1.14.0。
+- Mono 使用 SPT 3.11 对应的 BepInEx 5.4.22 基线，减少旧版加载器的新版本依赖警告。IL2CPP 版使用对应 BepInEx 6 和随包提供的 JSON 依赖。此 Release 提供客户端，服务端游戏文本使用对应 SPT 版本的 SimpleTranslatorCS 1.14.0。
 
 ## 从本地 2.13.1 升级
 

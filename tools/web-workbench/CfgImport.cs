@@ -94,7 +94,7 @@ internal sealed class CfgImport
             if (!outputKeys.Add(storageKey)) throw new InputError("CFG 分类和名称组合后重复，请核对原文件。");
             snapshot.Settings.Add(new SettingSnapshot
             {
-                StorageKey = storageKey, Category = setting.Section, DispName = setting.Name, Description = setting.Description
+                StorageKey = storageKey, Category = setting.Section, DispName = setting.Name, Description = setting.Description, ValueType = setting.Type
             });
         }
         var skipped = 0;
@@ -130,7 +130,7 @@ internal sealed class CfgImport
             if (!items.TryGetValue(value.Name, out var item) || value.Value.Type != JTokenType.String ||
                 ((string)value.Value).Length > 4000)
                 throw new InputError("译文包含未知条目或格式错误。请重新读取本次 CFG。");
-            try { item.WriteTo(layer, TranslationSafety.Validate((string)value.Value, item)); }
+            try { item.WriteTo(layer, TranslationSafety.ValidateAiValue((string)value.Value, item)); }
             catch (TranslationValidationException ex) { throw new InputError(ex.Message); }
         }
         return new JObject { ["SchemaVersion"] = 2, ["AI"] = layer };

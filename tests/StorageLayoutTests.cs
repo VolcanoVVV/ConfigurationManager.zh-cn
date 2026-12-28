@@ -10,12 +10,33 @@ internal static partial class Program
     private static void CheckStorageLayout()
     {
         var previousRoot = Paths.PluginPath;
+        var previousGame = Paths.GameRootPath;
         var root = Path.Combine(Path.GetTempPath(), "cm-storage-" + Guid.NewGuid().ToString("N"));
         var folder = Path.Combine(root, "zh-cn");
         Directory.CreateDirectory(Path.Combine(folder, "API"));
         try
         {
             typeof(Paths).GetProperty("PluginPath", BindingFlags.Public | BindingFlags.Static).SetValue(null, root);
+            typeof(Paths).GetProperty("GameRootPath").SetValue(null, root);
+            var mod = Path.Combine(root, "SPT_Runtime", "user", "mods", "Volcano-SimpleTranslator");
+            var currentFile = Path.Combine(mod, "translations", "ch", "Manual", "items.jsonc");
+            var oldFile = Path.Combine(mod, "db", "locales", "ch", "Manual", "items.jsonc");
+            Directory.CreateDirectory(Path.GetDirectoryName(oldFile));
+            File.WriteAllText(Path.Combine(mod, "SimpleTranslatorCS.dll"), "");
+            File.WriteAllText(oldFile, "{}");
+            Check(FileLocationOpener.TryResolveServerTranslation("Manual/items.jsonc", out var located) &&
+                located == oldFile, "old server without explicit legacy prefix");
+            Directory.CreateDirectory(Path.GetDirectoryName(currentFile));
+            File.WriteAllText(currentFile, "{}");
+            Check(FileLocationOpener.TryResolveServerTranslation("Manual/items.jsonc", out located) &&
+                located == currentFile, "current server file wins when both names exist");
+            Check(FileLocationOpener.TryResolveServerTranslation("@legacy/Manual/items.jsonc", out located) &&
+                located == oldFile, "explicit legacy server file keeps its identity");
+            Check(!FileLocationOpener.TryResolveServerTranslation("@legacy/../../../../SimpleTranslatorCS.dll", out _) &&
+                !FileLocationOpener.TryResolveServerTranslation(currentFile, out _), "reject non-relative server paths");
+            Check(FileLocationOpener.ServerPathTooltip("missing.jsonc").Contains("translations/ch/missing.jsonc") &&
+                FileLocationOpener.ServerPathTooltip("@legacy/missing.jsonc").Contains("db/locales/ch/missing.jsonc"),
+                "remote file hints match server layout");
             var legacy = "// preserve comment\n{\"ConfigEntries\":{\"Enabled\":{\"Description\":\"旧人工\"}}}";
             var guid = "layout.plugin";
             var translations = Path.Combine(folder, "translations");
@@ -100,6 +121,7 @@ internal static partial class Program
         finally
         {
             typeof(Paths).GetProperty("PluginPath", BindingFlags.Public | BindingFlags.Static).SetValue(null, previousRoot);
+            typeof(Paths).GetProperty("GameRootPath").SetValue(null, previousGame);
             Directory.Delete(root, true);
         }
     }

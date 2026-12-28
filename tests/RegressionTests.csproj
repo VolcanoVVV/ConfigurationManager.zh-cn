@@ -10,15 +10,17 @@
     <Compile Include="..\tools\audit\Program.cs" Link="AuditFixTests.cs" />
     <Compile Remove="LocaleFixture\**\*.cs" />
     <Compile Remove="Il2CppApiSmoke\**\*.cs" />
+    <!-- Keep net10 test outputs out of MSBuild's candidate assembly search for this net8 Mono suite. -->
+    <None Remove="Il2CppBetterMenu\**;Il2CppApiSmoke\**" />
+    <Compile Remove="Il2CppBetterMenu\**\*.cs" />
     <ProjectReference Include="LocaleFixture\LocaleFixture.csproj" />
     <Reference Include="ConfigurationManager.zh-cn"><HintPath>$(PluginAssemblyPath)</HintPath></Reference>
     <Reference Include="ConfigurationManager"><HintPath>..\Dependencies\ConfigurationManager\ConfigurationManager.dll</HintPath></Reference>
     <Reference Include="BepInEx"><HintPath>$(GamePath)\BepInEx\core\BepInEx.dll</HintPath></Reference>
-    <Reference Include="0Harmony"><HintPath>$(GamePath)\BepInEx\core\0Harmony.dll</HintPath></Reference>
-    <Reference Include="MonoMod.Utils"><HintPath>$(GamePath)\BepInEx\core\MonoMod.Utils.dll</HintPath></Reference>
-    <Reference Include="Mono.Cecil"><HintPath>$(GamePath)\BepInEx\core\Mono.Cecil.dll</HintPath></Reference>
+    <!-- The regression host uses CoreCLR. Game builds still reference the installed Mono version. -->
+    <PackageReference Include="HarmonyX" Version="2.16.1" />
     <Reference Include="UnityEngine"><HintPath>$(GamePath)\EscapeFromTarkov_Data\Managed\UnityEngine.dll</HintPath></Reference>
     <Reference Include="UnityEngine.CoreModule"><HintPath>$(GamePath)\EscapeFromTarkov_Data\Managed\UnityEngine.CoreModule.dll</HintPath></Reference>
-    <Reference Include="Newtonsoft.Json"><HintPath>$(GamePath)\EscapeFromTarkov_Data\Managed\Newtonsoft.Json.dll</HintPath></Reference>
+    <Reference Include="ConfigurationManager.Json"><HintPath>..\Dependencies\ConfigurationManager.Json\ConfigurationManager.Json.dll</HintPath></Reference>
   </ItemGroup>
 </Project>

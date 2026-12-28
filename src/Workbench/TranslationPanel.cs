@@ -28,6 +28,8 @@ namespace ConfigurationManagerZhCn
         private static ManualLogSource _log;
         private static object _manager;
         private static bool _expanded;
+        private static bool _overviewRequested = true;
+        private static bool _compactToolsOpen;
         private static volatile bool _refreshRequested;
         private static Vector2 _scroll;
         private static int _selectedTab;
@@ -40,10 +42,15 @@ namespace ConfigurationManagerZhCn
         private static int _serverSelectionGeneration = -1;
         private static ServerWorkbenchSnapshot _serverSelectionSnapshot;
         private static ServerWorkbenchSnapshot _serverSnapshotForLayout;
+        private static string _indexMessageForLayout;
+        private static float? _indexProgressForLayout;
+        private static bool _sourceBlockedForLayout, _serverReadingForLayout;
+        private static string _serverErrorForLayout;
         private static ServerTranslationCapabilities _serverCapabilitiesForLayout;
         private static ServerProviderState _serverProvider;
         private static bool _serverAvailableForLayout, _serverCanDiscoverForLayout, _serverDiscoveryRunningForLayout;
-        private static bool _serverLockedForLayout, _serverAdminForLayout;
+        private static bool _serverLockedForLayout, _serverAdminForLayout, _readOnlyPlayerForLayout;
+        private static bool _localSoloForLayout;
         private static string _serverDiscoveryStatusForLayout;
         private static bool _chooseServerAiProvider, _chooseServerMachineProvider;
         private static int _serverNextProvider = -1;
@@ -55,17 +62,22 @@ namespace ConfigurationManagerZhCn
         private static AiModelSelection ServerModels = new AiModelSelection();
         private static bool _serverAdvanced, _exchangeOpen, _exchangeKeepOriginal;
         private static TranslationExchange _exchange;
+        private static bool _exchangeOpenForLayout;
+        private static bool _showServerAdminForm, _serverAdminFormForLayout;
+        private static TranslationExchange _exchangeForLayout;
         private static string _exchangeText = string.Empty;
         private static int _aiWebsite;
         private static string _serverAiApiKey = string.Empty;
         private static string _serverMachineApiKey = string.Empty;
         private static string _serverMachineAppId = string.Empty;
         private static bool _showServerApiKey;
-        private static List<ServerContributionEntry> _serverPending = new List<ServerContributionEntry>();
+        private static ServerContributionPage _pendingPage = new ServerContributionPage(), _pendingPageForLayout;
+        private static List<ServerContributionEntry> _serverPending => _pendingPageForLayout.Entries;
         private static int _serverPendingIndex;
         private static string _serverPendingValue = string.Empty;
         private static string _serverPendingLoadedId;
         private static ServerReviewPage _serverReviewPage = new ServerReviewPage();
+        private static bool _reviewPublished, _reviewPublishedForLayout;
         private static string _serverReviewQuery = "", _serverReviewGroup = "";
         private static int _serverReviewLayer;
         private static bool _serverReviewChangesOnly;
@@ -76,6 +88,7 @@ namespace ConfigurationManagerZhCn
         private static volatile bool _serverJobActive;
         private static string _serverAdminKey = string.Empty;
         private static bool _showServerAdminKey;
+        private static bool _confirmExitAdmin;
         private static int _pluginIndex;
         private static int _editorIndex;
         private static string _manualValue = string.Empty;
@@ -109,6 +122,7 @@ namespace ConfigurationManagerZhCn
         private static Task _job;
         private static int? _pendingApiTab;
         private static bool _apiTabAccepted, _paidNoticeForLayout, _paidJob;
+        private static ApiUseNotice _apiNotice;
         private static int _apiServerGeneration;
         private static volatile bool _serverStopRequested;
         private static int _serverCancelSending;
@@ -141,7 +155,7 @@ namespace ConfigurationManagerZhCn
         private static float _nextBatchCheck;
         private static TranslationBatchPlan _batchPlan = new TranslationBatchPlan();
         private static IList<LocalizationSnapshot> _snapshots = new List<LocalizationSnapshot>();
-        private static bool _jobRunningForLayout;
+        private static bool _jobRunningForLayout, _paidForLayout;
         private static bool _drawerOwnsPointer;
         private static IList<TranslationWorkItem> _editorItems = new List<TranslationWorkItem>();
         private static int _batchItemCount;
@@ -149,9 +163,9 @@ namespace ConfigurationManagerZhCn
         private static TranslationWorkItem _capturedItem;
         private static readonly PropertyInfo VisibleGuiClip = typeof(GUI).Assembly.GetType("UnityEngine.GUIClip")?
             .GetProperty("visibleRect", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-        private static readonly string[] Tabs = { "精翻", "API", "机翻", "显示范围", "翻译更新", "外观" };
-        private static readonly string[] ServerAdminTabs = { "人工文件", "API", "机翻", "译文校对", "文件检查", "外观" };
-        private static readonly string[] ServerPlayerTabs = { "API", "机翻", "提交说明" };
+        private static readonly string[] Tabs = { "人工精翻", "AI 批量", "机器翻译", "显示范围", "翻译更新" };
+        private static readonly string[] ServerAdminTabs = { "人工译文", "AI 批量", "机器翻译", "译文校对", "文件检查" };
+        private static readonly string[] ServerPlayerTabs = { "AI 批量", "机器翻译", "人工投稿" };
         private static string[] _colorDraft;
         private static int _expandedColor = -1;
 
@@ -221,7 +235,15 @@ namespace ConfigurationManagerZhCn
         {
             Interlocked.Increment(ref _lifecycleGeneration);
             _shutdown = false;
+            _startVisible = true;
+            _appearanceOpen = _appearanceForLayout = _customOpen = false;
+            _wideRequested = false;
+            _overviewRequested = true;
+            _clientDestination = null;
+            _compactToolsOpen = false;
+            _wideProgress = 0f;
             _plugin = plugin;
+            _apiNotice = new ApiUseNotice(new WebWorkbenchFiles(Paths.PluginPath).DirectoryPath);
             _log = log;
             InitializePluginSelection(plugin.Config);
             _serverAdminKey = plugin.ServerAdminKey.Value ?? string.Empty;
@@ -264,6 +286,9 @@ namespace ConfigurationManagerZhCn
             _job = null;
             _serverJobActive = false;
             ResetApiTab();
+            _overviewRequested = true;
+            _clientDestination = null;
+            _compactToolsOpen = false;
             _paidNoticeForLayout = _paidJob = _serverStopRequested = false;
         }
 
@@ -274,9 +299,9 @@ namespace ConfigurationManagerZhCn
             _nextBatchCheck = 0f;
         }
 
-#if !IL2CPP
-        private static bool _betterMenuEscape;
         internal static bool CapturingMenuText => _captureActive;
+
+        private static bool _betterMenuEscape;
 
         internal static bool QueueBetterMenuEscape()
         {
@@ -293,7 +318,8 @@ namespace ConfigurationManagerZhCn
             var enabled = GUI.enabled;
             try
             {
-                if (GlossaryEditorWindow.IsVisible || _pickerVisible) GUI.enabled = false;
+                if (GlossaryEditorWindow.IsVisible || _pickerVisible || _paidNoticeForLayout || _serverPublishForLayout != null)
+                    GUI.enabled = false;
                 GUILayout.BeginHorizontal();
                 var toggleWorkbench = GUILayout.Button(UiLocalization.GetBetterMenuText(_expanded ? "Hide Workbench" : "Workbench"),
                     buttonStyle, GUILayout.ExpandWidth(true));
@@ -306,6 +332,7 @@ namespace ConfigurationManagerZhCn
                 DrawBetterLayerButton("API", "Show saved API translations", _plugin.EnableAiTranslation, buttonStyle);
                 DrawBetterLayerButton("MT", "Show machine translations", _plugin.EnableMachineTranslation, buttonStyle);
                 GUILayout.EndHorizontal();
+                if (GUILayout.Button(UiLocalization.GetBetterMenuText("Appearance"), buttonStyle, GUILayout.ExpandWidth(true))) ToggleAppearance();
                 if (toggleWorkbench)
                 {
                     if (_expanded) CloseDrawer();
@@ -323,7 +350,6 @@ namespace ConfigurationManagerZhCn
             if (GUILayout.Button(Content(label, UiLocalization.GetBetterMenuText(tooltip)), style, GUILayout.ExpandWidth(true)))
                 entry.Value = !entry.Value;
         }
-#endif
 
         internal static void DrawEmbedded(object manager)
         {
@@ -361,7 +387,7 @@ namespace ConfigurationManagerZhCn
             if (current != null && current.type != EventType.Layout && current.type != EventType.Repaint)
                 current.Use();
 #else
-            GUIUtility.ExitGUI();
+            if (Event.current == null || Event.current.type != EventType.Layout) GUIUtility.ExitGUI();
 #endif
         }
 
@@ -372,8 +398,9 @@ namespace ConfigurationManagerZhCn
             {
                 GUILayout.BeginHorizontal();
                 GUILayout.FlexibleSpace();
+                DrawAppearanceShortcut();
                 if (GUILayout.Button(Content("汉化 ▸", "展开汉化工具栏；译文模块保持当前状态"),
-                    TranslationPanelTheme.Skin.button, GUILayout.Width(66f), GUILayout.Height(20f)))
+                    TranslationPanelTheme.Skin.button, GUILayout.Width(66f)))
                 {
                     _plugin.Appearance.ToolbarExpanded.Value = true;
                     RequestGuiRefresh();
@@ -388,6 +415,7 @@ namespace ConfigurationManagerZhCn
                 if (_expanded) CloseDrawer();
                 else _expanded = true;
             }
+            DrawAppearanceShortcut();
             DrawEntryButton("人工", "应用人工及旧 JSONC 译文，优先级最高", _plugin.EnableManualTranslation);
             DrawEntryButton("AI 翻译", "应用已保存的 AI 译文", _plugin.EnableAiTranslation);
             DrawEntryButton("机翻", "应用已保存的机翻和当前游戏的网页临时译文", _plugin.EnableMachineTranslation);
@@ -421,18 +449,25 @@ namespace ConfigurationManagerZhCn
         private static void OpenTab(int tab)
         {
             _expanded = true;
+            _overviewRequested = false;
+            _compactToolsOpen = false;
+            _appearanceOpen = false;
+            _startVisible = false;
             _requestedTab = tab;
         }
 
         private static void CloseDrawer()
         {
+            ServerWorkbenchClient.CloseIndexPanel();
+            _appearanceOpen = false;
             ResetApiTab();
+            _pendingServerPublish = null;
             _expanded = false;
             _captureActive = false;
             _pendingCapture = null;
             _capturedItem = null;
             _showAiKey = _showMachineKey = false;
-            GUI.FocusControl(null);
+            WorkbenchGui.FocusControl(null);
         }
 
         private static void ToggleCapture()
@@ -485,6 +520,8 @@ namespace ConfigurationManagerZhCn
             {
                 EndManagerContent();
                 ResetPluginPicker();
+                _appearanceOpen = false;
+                ServerWorkbenchClient.CloseIndexPanel();
                 _expanded = _drawerVisible = _captureActive = false;
                 var signature = ex.GetType().FullName + ":" + ex.Message;
                 if (_lastDrawerError != signature)
@@ -502,11 +539,12 @@ namespace ConfigurationManagerZhCn
 
         internal static void ResetMenuState()
         {
+            ServerWorkbenchClient.CloseIndexPanel();
+            _appearanceOpen = _appearanceForLayout = false;
             ResetApiTab();
+            _pendingServerPublish = _serverPublishForLayout = null;
             _paidNoticeForLayout = false;
-#if !IL2CPP
             _betterMenuEscape = false;
-#endif
             GlossaryEditorWindow.Suspend();
             ResetPluginPicker();
             _expanded = _drawerVisible = _captureActive = _drawerOwnsPointer = false;
@@ -531,14 +569,14 @@ namespace ConfigurationManagerZhCn
             var current = Event.current;
             if (current.type == EventType.Layout)
             {
-#if !IL2CPP
                 if (_betterMenuEscape)
                 {
                     _betterMenuEscape = false;
                     CloseDrawerOrDialog();
                 }
-#endif
                 _statusDetailsForLayout = _showStatusDetails;
+                // A confirmed draft switch can queue a domain and a tab together.
+                SyncPluginPickerActions();
                 var previousDomain = _domain;
                 var previousAdmin = _serverAdminForLayout;
                 if (_pendingDomain.HasValue)
@@ -551,15 +589,22 @@ namespace ConfigurationManagerZhCn
                     _pendingDomain = null;
                 }
                 GlossaryEditorWindow.SyncLayout();
-                SyncPluginPickerActions();
                 RefreshManagerIfRequested();
-                if (_expanded && !_drawerVisible) _openedAt = Time.realtimeSinceStartup;
+                if (_expanded && !_drawerVisible)
+                {
+                    _openedAt = _wideTick = Time.realtimeSinceStartup;
+                    _wideProgress = _wideRequested ? 1f : 0f;
+                }
                 _drawerVisible = _expanded;
+                if (!_drawerVisible) _appearanceOpen = false;
+                _appearanceForLayout = _appearanceOpen;
                 _jobRunningForLayout = IsJobRunning();
+                _paidForLayout = _paidJob;
                 _recoverableJobForLayout = _drawerVisible && _domain == WorkbenchDomain.ServerGameText ? ServerWorkbenchClient.RecoverableJobId() : null;
                 _serverCapabilitiesForLayout = ServerTranslationFeature.Capabilities;
                 _serverAvailableForLayout = _serverCapabilitiesForLayout != null;
                 _serverLockedForLayout = _serverAvailableForLayout && !ServerWorkbenchClient.CanUseWorkbench;
+                _readOnlyPlayerForLayout = _serverLockedForLayout && ServerWorkbenchClient.FikaReadOnly;
                 _serverAdminForLayout = ServerWorkbenchClient.IsAdmin;
                 _serverCanDiscoverForLayout = ServerTranslationFeature.CanDiscover;
                 _serverDiscoveryRunningForLayout = ServerTranslationFeature.DiscoveryRunning;
@@ -570,8 +615,23 @@ namespace ConfigurationManagerZhCn
                     _requestedTab = 0;
                 }
                 var server = _domain == WorkbenchDomain.ServerGameText;
-                var blocked = server && _serverLockedForLayout;
+                _serverAddressForLayout = _serverAvailableForLayout ? ServerTranslationFeature.CurrentServerAddress : null;
+                _localSoloForLayout = _serverCapabilitiesForLayout?.IsLocalSolo(_serverAddressForLayout) == true;
+                if (!server || !_drawerVisible || !_localSoloForLayout) _quickManualPending = false;
+                _playerForLayout = server && ServerWorkbenchClient.FikaPlayer;
+                _startForLayout = _startVisible;
+                if (server && previousAdmin != _serverAdminForLayout)
+                {
+                    _pendingPage = new ServerContributionPage();
+                    if (_exchange?.Server.Count > 0) _exchange = null;
+                }
+                _playerDraftForLayout = _playerDraft;
                 var serverGeneration = ServerTranslationFeature.Generation;
+                if (server && _apiServerGeneration != serverGeneration)
+                    _pendingPage = new ServerContributionPage();
+                _pendingPageForLayout = _pendingPage;
+                _reviewPublishedForLayout = _reviewPublished || !(_serverCapabilitiesForLayout?.SupportsFeature("contribution-review") ?? false);
+                var blocked = server && _serverLockedForLayout;
                 var contextChanged = previousDomain != _domain || (server &&
                     (previousAdmin != _serverAdminForLayout || _apiServerGeneration != serverGeneration));
                 _apiServerGeneration = serverGeneration;
@@ -580,27 +640,73 @@ namespace ConfigurationManagerZhCn
                 if (contextChanged || blocked || !_drawerVisible)
                 {
                     ResetApiTab();
+                    if (contextChanged || blocked)
+                    {
+                        _requestedGuideStep = 0;
+                        _showServerConnection = false;
+                    }
+                    if (contextChanged || !_drawerVisible) _showServerAdminForm = false;
                     if (contextChanged || _requestedTab == apiTab) _requestedTab = defaultTab;
                 }
+                if (!server || !_drawerVisible || previousDomain != _domain) _chooseServerMethod = false;
+                SyncServerStart(server);
+                if (!server && _clientDestination.HasValue) _requestedTab = _clientDestination.Value;
+                _clientDestination = null;
+                _toolsForLayout = _compactToolsOpen;
+                _methodForLayout = _chooseServerMethod && server && !blocked && ServerWorkbenchClient.Snapshot != null;
                 _requestedTab = ClampWorkbenchTab(_requestedTab, _domain, _serverAdminForLayout);
+                if (_methodForLayout) _requestedTab = defaultTab;
+                if (_requestedTab == apiTab && !_apiTabAccepted) _apiTabAccepted = _apiNotice.Accepted;
                 if (_requestedTab == apiTab && !_apiTabAccepted)
                 {
                     _requestedTab = _selectedTab == apiTab ? defaultTab : ClampWorkbenchTab(_selectedTab, _domain, _serverAdminForLayout);
                     _pendingApiTab = apiTab;
+                    _noticeScroll = Vector2.zero;
                     _paidNoticeUntil = Time.realtimeSinceStartup + 5f;
                 }
                 if (_requestedTab != apiTab) _apiTabAccepted = false;
                 _paidNoticeForLayout = _pendingApiTab.HasValue;
+                _overviewForLayout = ShowTranslationOverview(_overviewRequested, _domain, _requestedTab, _startForLayout, _appearanceForLayout);
+                if (!server && _requestedTab != 0) _overviewRequested = false;
                 if (_selectedTab != _requestedTab)
                 {
                     _selectedTab = _requestedTab;
+                    _sideScroll = Vector2.zero;
+                    _requestedApiGuideStep = 0;
+                    _requestedGuideStep = 0;
                     if (_domain == WorkbenchDomain.F12Settings) _nextBatchCheck = 0f;
                     _scroll = Vector2.zero;
-                    GUI.FocusControl(null);
+                    WorkbenchGui.FocusControl(null);
                 }
+                if (_requestedApiGuideStep != _apiGuideStep)
+                {
+                    _apiGuideStep = _requestedApiGuideStep;
+                    _scroll = Vector2.zero;
+                }
+                if (_requestedMachineWeb.HasValue)
+                {
+                    _machineWeb = _requestedMachineWeb.Value;
+                    _requestedMachineWeb = null;
+                    _requestedGuideStep = 0;
+                    _nextBatchCheck = 0f;
+                }
+                if (_drawerVisible) _ = ServerWorkbenchClient.CheckIndexAsync(DateTime.UtcNow, IsJobRunning());
+                _serverReadingForLayout = ServerWorkbenchClient.Refreshing;
+                _serverErrorForLayout = ServerWorkbenchClient.Error;
+                _indexMessageForLayout = ServerWorkbenchClient.IndexMessage;
+                _indexProgressForLayout = ServerWorkbenchClient.IndexProgress;
+                _sourceBlockedForLayout = ServerWorkbenchClient.SourceBlocked;
                 _serverSnapshotForLayout = _drawerVisible && _domain == WorkbenchDomain.ServerGameText
                     ? ServerWorkbenchClient.Snapshot : null;
                 if (_serverSnapshotForLayout != null) UpdateServerSelection(_serverSnapshotForLayout);
+                if (_quickManualPending && _serverSnapshotForLayout != null && !_serverReadingForLayout)
+                {
+                    _quickManualPending = false;
+                    if (_serverCapabilitiesForLayout.SupportsFeature("manual-exchange") &&
+                        CanStartSoloEditor(_localSoloForLayout, _serverAdminForLayout, _selectedTab, _sourceBlockedForLayout,
+                            _serverSnapshotForLayout, ServerSourceSelection))
+                        _requestedGuideStep = 1;
+                }
                 if (_drawerVisible && _domain == WorkbenchDomain.F12Settings)
                 {
                     _snapshots = JsoncLocalization.GetSnapshots();
@@ -630,22 +736,51 @@ namespace ConfigurationManagerZhCn
                             _hasBaseline = JsoncLocalization.HasBaseline(snapshot.Guid);
                             _changePluginGuid = snapshot.Guid;
                             _nextChangeCheck = Time.realtimeSinceStartup + 1f;
-                            Tabs[4] = _hasBaseline && _changes.Count > 0 ? "翻译更新\n" + _changes.Count + " 项" : "翻译更新";
                         }
                         if (_pendingCapture != null)
                         {
                             var capturedIndex = _editorItems.ToList().FindIndex(item => item.Id == _pendingCapture.Id);
-                            if (capturedIndex >= 0) _editorIndex = capturedIndex;
+                            if (capturedIndex >= 0)
+                            {
+                                _editorIndex = capturedIndex;
+                                _requestedGuideStep = 1;
+                            }
                             _manualLoaded = false;
                             _scroll = Vector2.zero;
                         }
                     }
                     _pendingCapture = null;
                 }
-                _drawerRect = TranslationDrawerLayout.Calculate(externalRect ?? GetManagerRect(manager), ViewportWidth, ViewportHeight);
+                if (_guideStep != _requestedGuideStep)
+                {
+                    _guideStep = _requestedGuideStep;
+                    _scroll = Vector2.zero;
+                    WorkbenchGui.FocusControl(null);
+                }
+                _guideFieldsForLayout = _showGuideFields;
+                _trialSourceForLayout = _showTrialSource;
+                _serverConnectionForLayout = _showServerConnection;
+                _serverClipboardForLayout = _showServerClipboard;
+                _serverAdminFormForLayout = _showServerAdminForm;
+                if (!_drawerVisible || !server || contextChanged) _showServerAdminKey = false;
+                if (!_serverConnectionForLayout || !server || !_serverAdminForLayout || !_drawerVisible) _confirmExitAdmin = false;
+                _exchangeOpenForLayout = _exchangeOpen;
+                _exchangeForLayout = _exchange;
+                SyncServerPublishLayout();
+                var dock = TranslationDrawerLayout.Calculate(externalRect ?? GetManagerRect(manager), ViewportWidth, ViewportHeight);
+                var now = Time.realtimeSinceStartup;
+                var animate = !_plugin.Appearance.ReduceMotion.Value;
+                var delta = animate ? Mathf.Clamp01((now - _wideTick) / 0.22f) : 1f;
+                _wideTick = now;
+                _wideProgress = Mathf.Clamp01(_wideProgress + (_wideRequested ? delta : -delta));
+                _drawerRect = TranslationDrawerLayout.Expand(dock, ViewportWidth, ViewportHeight, _wideProgress);
+                if (contextChanged || !_drawerVisible) _sideScroll = Vector2.zero;
+                _splitForLayout = _drawerRect.width >= TranslationDrawerLayout.SplitWidth;
+                SyncSidePreview();
+                SyncPageMotion(now, animate);
                 SyncPluginPickerLayout();
-                // Animate position only. Layout width remains constant throughout the transition.
-                var remaining = 1f - Mathf.Clamp01((Time.realtimeSinceStartup - _openedAt) / 0.16f);
+                // Freeze the animated bounds for all input and paint events until the next Layout.
+                var remaining = animate ? 1f - Mathf.Clamp01((now - _openedAt) / 0.16f) : 0f;
                 _drawerRect.x += Mathf.Min(28f, ViewportWidth - _drawerRect.xMax) * remaining * remaining;
             }
             if (! _drawerVisible && !GlossaryEditorWindow.IsVisible && !_pickerVisible) return;
@@ -655,8 +790,9 @@ namespace ConfigurationManagerZhCn
             var oldBackground = GUI.backgroundColor;
             var oldContent = GUI.contentColor;
             var oldEnabled = GUI.enabled;
-            var oldDepth = GUI.depth;
-            var pointerInside = _paidNoticeForLayout || _pickerVisible || GlossaryEditorWindow.IsVisible || _drawerRect.Contains(current.mousePosition);
+            var oldDepth = WorkbenchGui.GetDepth();
+            var pointerInside = _paidNoticeForLayout || _serverPublishForLayout != null || _pickerVisible ||
+                GlossaryEditorWindow.IsVisible || _drawerRect.Contains(current.mousePosition);
             _drawerOwnsPointer = pointerInside;
             try
             {
@@ -664,7 +800,7 @@ namespace ConfigurationManagerZhCn
                 GUI.skin = TranslationPanelTheme.Skin;
                 GUI.color = GUI.backgroundColor = GUI.contentColor = Color.white;
                 GUI.enabled = true;
-                GUI.depth = oldDepth - 10;
+                WorkbenchGui.SetDepth(oldDepth - 10);
                 if (current.type == EventType.KeyDown && current.keyCode == KeyCode.Escape)
                 {
                     if (!externalRect.HasValue) CloseDrawerOrDialog();
@@ -676,18 +812,27 @@ namespace ConfigurationManagerZhCn
                     const float height = 310f;
                     var rect = new Rect((ViewportWidth - width) * 0.5f, (ViewportHeight - height) * 0.5f, width, height);
                     GUILayout.Window(PaidNoticeWindowId, rect, (GUI.WindowFunction)DrawPaidNotice, GUIContent.none, GUI.skin.window);
-                    GUI.BringWindowToFront(PaidNoticeWindowId);
+                    WorkbenchGui.BringWindowToFront(PaidNoticeWindowId);
+                }
+                else if (_serverPublishForLayout != null)
+                {
+                    var width = Mathf.Min(_drawerRect.width, 460);
+                    const float height = 320f;
+                    var rect = new Rect((ViewportWidth - width) * 0.5f, (ViewportHeight - height) * 0.5f, width, height);
+                    GUILayout.Window(ServerPublishWindowId, rect, (GUI.WindowFunction)DrawServerPublishConfirmation, GUIContent.none, GUI.skin.window);
+                    WorkbenchGui.BringWindowToFront(ServerPublishWindowId);
                 }
                 else if (_pickerVisible) DrawPluginPicker();
                 else if (GlossaryEditorWindow.IsVisible) GlossaryEditorWindow.Draw();
                 else
                 {
-                    GUILayout.Window(DrawerWindowId, _drawerRect, (GUI.WindowFunction)DrawDrawerWindow, GUIContent.none, GUI.skin.window);
-                    GUI.BringWindowToFront(DrawerWindowId);
+                    GUILayout.Window(DrawerWindowId, _drawerRect, (GUI.WindowFunction)DrawDrawerWindow, GUIContent.none, GUI.skin.window,
+                        GUILayout.Width(_drawerRect.width), GUILayout.Height(_drawerRect.height));
+                    WorkbenchGui.BringWindowToFront(DrawerWindowId);
                 }
                 if (pointerInside)
                 {
-                    Input.ResetInputAxes();
+                    WorkbenchGui.ResetInputAxes();
                     if (current.isMouse || current.type == EventType.ScrollWheel || current.type == EventType.ContextClick)
                         current.Use();
                 }
@@ -700,6 +845,7 @@ namespace ConfigurationManagerZhCn
 #endif
             catch (Exception ex)
             {
+                ServerWorkbenchClient.CloseIndexPanel();
                 _expanded = false;
                 _captureActive = false;
                 ResetApiTab();
@@ -713,15 +859,18 @@ namespace ConfigurationManagerZhCn
                 GUI.backgroundColor = oldBackground;
                 GUI.contentColor = oldContent;
                 GUI.enabled = oldEnabled;
-                GUI.depth = oldDepth;
+                WorkbenchGui.SetDepth(oldDepth);
             }
         }
 
         private static void CloseDrawerOrDialog()
         {
             if (_pendingApiTab.HasValue) { ResetApiTab(); RequestGuiRefresh(); }
+            else if (_pendingServerPublish != null) { _pendingServerPublish = null; RequestGuiRefresh(); }
             else if (_pickerVisible) QueuePluginPicker(CancelPluginPicker);
             else if (GlossaryEditorWindow.IsVisible) GlossaryEditorWindow.RequestClose();
+            else if (_compactToolsOpen) ToggleTools();
+            else if (_appearanceOpen) ToggleAppearance();
             else CloseDrawer();
         }
 
@@ -734,88 +883,378 @@ namespace ConfigurationManagerZhCn
 
         private static void DrawDrawerWindow(int id)
         {
+            GUILayout.BeginVertical(TranslationPanelTheme.Toolbar);
             GUILayout.BeginHorizontal();
-            GUILayout.Label("汉化工作台", TranslationPanelTheme.Title);
-            if (GUILayout.Button(Content("收起", "收起侧栏 · Esc"), GUILayout.Width(54f))) CloseDrawer();
+            GUILayout.Label(_toolsForLayout ? "工作台工具" : _appearanceForLayout ? "工作台外观" : "汉化工作台",
+                TranslationPanelTheme.Title, GUILayout.MinWidth(0f), GUILayout.ExpandWidth(true));
+            if (!_appearanceForLayout && GUILayout.Button(Content(_wideRequested ? "还原" : "展开", "在侧栏和宽屏工作区之间切换"),
+                TranslationPanelTheme.Nav, GUILayout.Width(54f)))
+            {
+                _wideRequested = !_wideRequested;
+                RequestGuiRefresh();
+            }
+            var back = _appearanceForLayout || _toolsForLayout;
+            if (GUILayout.Button(Content(back ? "返回" : "×", back ? "返回上一页 · Esc" : "关闭工作台 · Esc"),
+                back ? TranslationPanelTheme.Selected : TranslationPanelTheme.Nav, GUILayout.Width(back ? 54f : 38f)))
+            {
+                if (_toolsForLayout) ToggleTools();
+                else
+                {
+                    if (_appearanceForLayout) ToggleAppearance(); else CloseDrawer();
+                    RequestGuiRefresh();
+                }
+            }
             GUILayout.EndHorizontal();
-            DrawDomainSelector();
+            DrawNavigation();
+            GUILayout.EndVertical();
+            var oldTint = GUI.color;
+            if (Event.current.type == EventType.Repaint)
+                GUI.color = new Color(1f, 1f, 1f, .72f + .28f * _pageProgress);
+            if (_splitForLayout)
+            {
+                GUILayout.BeginHorizontal(GUILayout.ExpandHeight(true));
+                GUILayout.BeginVertical(GUILayout.Width(MainWidth), GUILayout.ExpandHeight(true));
+            }
+            DrawWorkspace();
+            if (_splitForLayout)
+            {
+                GUILayout.EndVertical();
+                GUILayout.Space(12f);
+                if (_appearanceForLayout) DrawAppearanceSample();
+                else DrawSidePreview();
+                GUILayout.EndHorizontal();
+            }
+            GUI.color = oldTint;
+            DrawTooltip();
+        }
+
+        internal static bool ShowTranslationOverview(bool requested, WorkbenchDomain domain, int tab, bool home, bool appearance) =>
+            requested && domain == WorkbenchDomain.F12Settings && tab == 0 && !home && !appearance;
+
+        private static bool _overviewForLayout, _toolsForLayout;
+        private static int? _clientDestination;
+        private static bool Narrow => MainWidth < 328f;
+        private static Action _footerAction, _previousStep;
+        private static Vector2 _toolsScroll;
+        private static string _stepStatus;
+
+        private static void NavigateClient(int tab, bool overview = false, bool web = false, bool home = false)
+        {
+            GuardEditorNavigation(() =>
+            {
+                SelectDomain(WorkbenchDomain.F12Settings);
+                _startVisible = home;
+                _overviewRequested = overview;
+                _compactToolsOpen = false;
+                _appearanceOpen = _captureActive = false;
+                _clientDestination = tab;
+                _requestedMachineWeb = tab == 2 ? (bool?)web : null;
+                _requestedGuideStep = _overviewForLayout && !overview && !home && tab == 0 && _selectedTab == 0 &&
+                    _editorItems.Count > 0 ? 1 : 0;
+                _requestedApiGuideStep = 0;
+                _sideScroll = _scroll = Vector2.zero;
+                RequestGuiRefresh();
+            });
+        }
+
+        private static void ToggleTools()
+        {
+            _compactToolsOpen = !_toolsForLayout;
+            _toolsScroll = Vector2.zero;
+            RequestGuiRefresh();
+        }
+
+        private static bool NavButton(string title, string help, bool active)
+        {
+            return GUILayout.Button(Content(title, help), active ? TranslationPanelTheme.ActiveStep : TranslationPanelTheme.Nav,
+                GUILayout.MinWidth(0f), GUILayout.ExpandWidth(true));
+        }
+
+        private static void DrawNavigation()
+        {
+            var home = !_toolsForLayout && _startForLayout && !_appearanceForLayout;
+            var update = !_toolsForLayout && !_appearanceForLayout && !_startForLayout && _domain == WorkbenchDomain.F12Settings && _selectedTab == 4;
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button(Content("术语表", "编辑 F12 和网页 AI 共用的本机术语表"), GUILayout.ExpandWidth(true)))
+            GUI.enabled = !_jobRunningForLayout;
+            if (NavButton("首页", "查看插件状态和快捷操作", home)) NavigateClient(0, home: true);
+            if (NavButton("翻译", "选择翻译方式和工作区", !_toolsForLayout && !home && !update && !_appearanceForLayout))
+                NavigateClient(0, overview: true);
+            if (NavButton("更新", "核对插件原文变化与翻译基准", update)) NavigateClient(4);
+            GUI.enabled = true;
+            if (NavButton("外观", "调整配色、缩放和动画", !_toolsForLayout && _appearanceForLayout))
+            {
+                if (_toolsForLayout && _appearanceForLayout) ToggleTools();
+                else { ToggleAppearance(); RequestGuiRefresh(); }
+            }
+            if (NavButton(_toolsForLayout ? "收起" : "更多 ▾", "工作区、网页草稿与维护", _toolsForLayout)) ToggleTools();
+            GUILayout.EndHorizontal();
+        }
+
+        // Each page owns one scrolling body. Navigation, connection and task controls stay fixed.
+        private static void DrawWorkspace()
+        {
+            DrawCompactServerStatus();
+            _footerAction = _previousStep = null;
+            _stepStatus = null;
+            var position = _toolsForLayout ? _toolsScroll : _appearanceForLayout ? _appearanceScroll : _scroll;
+            position = GUILayout.BeginScrollView(position, false, false, GUILayout.ExpandHeight(true));
+            if (_toolsForLayout) _toolsScroll = position;
+            else if (_appearanceForLayout) _appearanceScroll = position;
+            else _scroll = position;
+            GUILayout.BeginVertical(GUILayout.Width(Mathf.Max(1f, MainWidth - 22f)));
+            if (_toolsForLayout) DrawMoreTools();
+            else if (_appearanceForLayout) DrawAppearance();
+            else if (_startForLayout) DrawStartPage();
+            else DrawTaskPanel();
+            GUILayout.EndVertical();
+            GUILayout.EndScrollView();
+            DrawTaskFooter();
+        }
+
+        private static void DrawMoreTools()
+        {
+            GUILayout.BeginVertical(TranslationPanelTheme.Inset);
+            GUILayout.Label("工作区", TranslationPanelTheme.Caption);
+            GUILayout.BeginHorizontal();
+            GUI.enabled = !_jobRunningForLayout;
+            if (NavButton("F12 插件设置", "翻译插件名称、分类、设置和控件", _domain == WorkbenchDomain.F12Settings))
+                NavigateClient(0, overview: true);
+            GUI.enabled = !_jobRunningForLayout && _serverAvailableForLayout;
+            if (NavButton("服务端游戏文本", ServerTranslationFeature.DomainTooltip, _domain == WorkbenchDomain.ServerGameText))
+                GuardEditorNavigation(OpenServerWorkspace);
+            GUI.enabled = true;
+            GUILayout.EndHorizontal();
+            DrawAuxiliaryTools();
+            GUILayout.BeginHorizontal();
+            GUI.enabled = !_jobRunningForLayout;
+            if (NavButton("网页回填", "复制单条原文，翻译后贴回本次游戏", false)) NavigateClient(2, web: true);
+            GUI.enabled = true;
+            WebWorkbenchBridge.DrawDraftToggle();
+            GUILayout.EndHorizontal();
+            WebWorkbenchBridge.DrawDetails(HasUnsavedManualDraft, _jobRunningForLayout);
+            DrawMaintenance();
+            GUILayout.EndVertical();
+        }
+
+        private static void DrawAuxiliaryTools()
+        {
+            GUILayout.Label("辅助工具", TranslationPanelTheme.Caption);
+            GUILayout.BeginHorizontal();
+            if (NavButton("术语表", "编辑本机 F12 和网页 AI 共用的术语表", false))
             {
                 _captureActive = false;
                 GlossaryEditorWindow.Show();
             }
-            WebWorkbenchBridge.DrawToolbar();
+            if (NavButton("打开网页", "打开独立网页工作台，批量校对、管理任务或编辑 CFG", false))
+                SetStatus(WebWorkbenchBridge.OpenFromCompact());
             GUILayout.EndHorizontal();
-            WebWorkbenchBridge.DrawDetails(HasUnsavedManualDraft, _jobRunningForLayout);
-            var serverLocked = _domain == WorkbenchDomain.ServerGameText && _serverLockedForLayout;
-            var tabLabels = WorkbenchTabs(_domain, _serverAdminForLayout);
-            if (!serverLocked)
-            {
-                var tab = DrawSelectionButtons(_selectedTab, tabLabels, tabLabels.Length, TranslationPanelTheme.Tab);
-                if (tab != _selectedTab) _requestedTab = tab;
-            }
-            GUILayout.Space(8f);
+        }
 
-            _scroll = GUILayout.BeginScrollView(_scroll, false, false, GUILayout.ExpandHeight(true));
-            GUILayout.BeginVertical(GUILayout.Width(Mathf.Max(1f, _drawerRect.width - 54f)));
-            if (!serverLocked && _selectedTab == 5)
-                DrawAppearance();
-            else if (_domain == WorkbenchDomain.ServerGameText)
-                DrawServerGameTextDomain();
-            else if (_selectedTab == 3)
-                DrawTranslationScope();
-            else if (_snapshots.Count == 0)
-            {
-                DrawNotice("尚无可编辑的插件。请关闭后重新打开 ConfigurationManager，收集插件设置。", false);
-            }
+        private static void DrawMaintenance()
+        {
+            GUILayout.Label("维护", TranslationPanelTheme.Caption);
+            GUILayout.BeginHorizontal();
+            GUI.enabled = !_jobRunningForLayout;
+            if (NavButton("显示范围", "设置译文层和批量翻译字段", _domain == WorkbenchDomain.F12Settings && _selectedTab == 3))
+                NavigateClient(3);
+            var updateLabel = !_toolsForLayout && _overviewForLayout && _changes.Count > 0 ? "原文变化 " + _changes.Count + " 条" : "检查更新";
+            if (NavButton(updateLabel, "核对新增、变化或移除的原文", _domain == WorkbenchDomain.F12Settings && _selectedTab == 4))
+                NavigateClient(4);
+            GUI.enabled = true;
+            GUILayout.EndHorizontal();
+        }
+
+        private static void DrawTaskPanel()
+        {
+            var server = _domain == WorkbenchDomain.ServerGameText;
+            if (server ? !_serverLockedForLayout && _serverSnapshotForLayout != null : _selectedTab < 3)
+                DrawMethodBar(server);
+            else if (!server) GUILayout.Label(_selectedTab == 3 ? "显示范围" : "翻译更新", TranslationPanelTheme.Section);
+            if (server) DrawServerGameTextDomain();
+            else if (_overviewForLayout) DrawTranslationOverview();
+            else if (_selectedTab == 3) DrawTranslationScope();
+            else if (_snapshots.Count == 0) DrawNotice("等待插件设置加载", false);
+            else if (_selectedTab == 0) DrawManualGuide();
+            else if (_selectedTab == 1) DrawApiGuide(null);
+            else if (_selectedTab == 2) DrawClientMachineGuide();
             else
             {
                 DrawPluginSelector(_snapshots);
-                if (_selectedTab == 0)
-                    DrawManualSettings();
-                else if (_selectedTab == 1)
-                    DrawAiSettings();
-                else if (_selectedTab == 2)
-                    DrawMachineSettings();
-                else
-                    DrawChangeReview(_snapshots[_pluginIndex]);
+                DrawChangeReview(_snapshots[_pluginIndex]);
             }
-            GUILayout.EndVertical();
-            GUILayout.EndScrollView();
-            if (_domain == WorkbenchDomain.F12Settings)
-                DrawPrimaryAction();
-            DrawJobStatus();
-            DrawTooltip();
         }
 
-        private static void DrawDomainSelector()
+        private static void DrawMethodBar(bool server)
         {
-            // Show detection help only in EFT/SPT; freeze async probe state for this IMGUI pass.
-            if (!_serverAvailableForLayout)
-            {
-                if (_serverCanDiscoverForLayout)
-                {
-                    GUILayout.Label(_serverDiscoveryStatusForLayout, TranslationPanelTheme.Muted);
-                    GUI.enabled = !_serverDiscoveryRunningForLayout;
-                    if (GUILayout.Button(_serverDiscoveryRunningForLayout ? "检测中…" : "重新检测服务端文本"))
-                    {
-                        ServerTranslationFeature.RetryDiscovery();
-                        RequestGuiRefresh();
-                    }
-                    GUI.enabled = true;
-                }
-                return;
-            }
-
+            var labels = WorkbenchTabs(_domain, _serverAdminForLayout);
+            if (_overviewForLayout || _methodForLayout) GUILayout.Label("翻译方式", TranslationPanelTheme.Caption);
+            GUI.enabled = !_jobRunningForLayout;
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button(Content("F12 设置汉化",
-                "翻译 BepInEx 插件名称、分类、配置项名称、说明、枚举和自定义控件。"),
-                _domain == WorkbenchDomain.F12Settings ? TranslationPanelTheme.Selected : TranslationPanelTheme.Skin.button))
-                SelectDomain(WorkbenchDomain.F12Settings);
-            if (GUILayout.Button(Content("服务端游戏文本", ServerTranslationFeature.DomainTooltip),
-                _domain == WorkbenchDomain.ServerGameText ? TranslationPanelTheme.Selected : TranslationPanelTheme.Skin.button))
-                SelectDomain(WorkbenchDomain.ServerGameText);
+            for (var i = 0; i < 3; i++)
+            {
+                var tab = MethodTab(i, _domain, _serverAdminForLayout);
+                var active = !_methodForLayout && tab == _selectedTab;
+                GUI.enabled = !_jobRunningForLayout && (!_methodForLayout || i == 0 ||
+                    (!_sourceBlockedForLayout && _serverSnapshotForLayout.Entries.Count > 0));
+                if (!NavButton(labels[tab], TabHelp(labels[tab]), active) || active) continue;
+                if (server) ChooseServerMethod(tab);
+                else NavigateClient(tab, _overviewForLayout);
+            }
+            GUILayout.EndHorizontal();
+            GUI.enabled = !_jobRunningForLayout;
+            if (server && _serverAdminForLayout)
+            {
+                GUILayout.BeginHorizontal();
+                for (var tab = 3; tab < labels.Length; tab++)
+                    if (NavButton(labels[tab], TabHelp(labels[tab]), tab == _selectedTab) && tab != _selectedTab)
+                        ChooseServerMethod(tab);
+                GUILayout.EndHorizontal();
+            }
+            GUI.enabled = true;
+        }
+
+        // The player protocol orders AI, machine and submission differently from the admin tabs.
+        internal static int MethodTab(int method, WorkbenchDomain domain, bool admin) =>
+            domain == WorkbenchDomain.ServerGameText && !admin ? (method + 2) % 3 : method;
+
+        private static void DrawTranslationOverview()
+        {
+            if (_snapshots.Count == 0) { DrawNotice("等待插件设置加载", false); return; }
+            DrawCompactCurrentPlugin();
+            DrawAuxiliaryTools();
+            DrawMaintenance();
+        }
+
+        private static string ServerRoleLabel => !_serverAvailableForLayout ? "未连接" : _serverLockedForLayout ? "只读" :
+            _localSoloForLayout ? "本机" :
+            _serverAdminForLayout ? "管理" : _serverCapabilitiesForLayout.FikaDetected ? "投稿" : "已连接";
+
+        private static void DrawCompactServerStatus()
+        {
+            GUILayout.BeginHorizontal(TranslationPanelTheme.Inset);
+            var status = ServerRoleLabel;
+            var help = _serverAvailableForLayout ? ServerTranslationFeature.DomainTooltip : _serverDiscoveryStatusForLayout;
+            var text = !_serverAvailableForLayout && !Narrow ? "未连接 SimpleTranslatorCS" : status;
+            GUILayout.Label(Content("● 服务端文本 · " + text, help), TranslationPanelTheme.SingleLine, GUILayout.MinWidth(0f));
+            GUI.enabled = !_jobRunningForLayout && !_serverDiscoveryRunningForLayout;
+            if (!_serverAvailableForLayout && _serverCanDiscoverForLayout)
+            {
+                if (GUILayout.Button(Content(_serverDiscoveryRunningForLayout ? "检测中" : "重新检测", help),
+                    TranslationPanelTheme.Nav, GUILayout.Width(74f))) ServerTranslationFeature.RetryDiscovery();
+            }
+            else if (_serverAvailableForLayout)
+            {
+                var server = _domain == WorkbenchDomain.ServerGameText && !_startForLayout && !_appearanceForLayout;
+                var enter = _localSoloForLayout ? "翻译游戏" : "进入 ›";
+                if (GUILayout.Button(Content(server ? "返回 F12" : enter,
+                    !server && _localSoloForLayout ? "自动验证本机 SPT 并打开待译文本。不会自动提交或调用翻译平台。" : help),
+                    TranslationPanelTheme.Nav, GUILayout.Width(82f)))
+                {
+                    if (server) NavigateClient(0, overview: true);
+                    else GuardEditorNavigation(OpenServerWorkspace);
+                }
+            }
+            GUI.enabled = true;
+            GUILayout.EndHorizontal();
+        }
+
+        private static void DrawCompactCurrentPlugin()
+        {
+            var snapshot = _snapshots[Mathf.Clamp(_pluginIndex, 0, _snapshots.Count - 1)];
+            TranslationInventory inventory;
+            if (!Inventories.TryGetValue(snapshot.Guid, out inventory)) inventory = JsoncLocalization.GetInventory(snapshot);
+            var total = Math.Max(0, inventory.Total);
+            var translated = Math.Max(0, Math.Min(total, inventory.Translated));
+            var percent = total == 0 ? 0 : translated * 100 / total;
+            GUILayout.BeginVertical(TranslationPanelTheme.Inset);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(Content(PluginDisplayName(snapshot), PluginDisplayName(snapshot) + "\n" + snapshot.Guid), TranslationPanelTheme.SingleLine, GUILayout.MinWidth(0f));
+            GUILayout.Label(Content(total == 0 ? "无待译" : "已处理 " + percent + "%", inventory.Details), TranslationPanelTheme.ConnectionStatus, GUILayout.ExpandWidth(false));
+            GUILayout.EndHorizontal();
+            DrawMeter(percent / 100f);
+            GUILayout.Label(Content("待译 " + Math.Max(0, total - translated) + "　保护 " + inventory.Protected,
+                "已处理 " + translated + " / " + total + "，排除 " + inventory.Excluded + "。保护含原生中文、按键和型号，AI 可判断混排并保留原文，普通机翻跳过疑似项。\n" +
+                (snapshot.AuditUnavailable ? "配置定义暂不可核对" : "配置定义 " + snapshot.ConfigDefinitions + "，隐藏 " + snapshot.HiddenDefinitions +
+                 "，未匹配 " + snapshot.UnmatchedDefinitions + "。未匹配可能来自菜单过滤或延迟绑定。")), TranslationPanelTheme.Caption);
+            GUI.enabled = !_jobRunningForLayout;
+            if (GUILayout.Button(Content("更换插件 ▾", "按名称、中文名或 GUID 搜索并选择当前插件。"), TranslationPanelTheme.SecondaryAction))
+                QueuePluginPicker(() => OpenPluginPicker(false));
+            GUI.enabled = true;
+            GUILayout.EndVertical();
+        }
+
+        private static void SetFooterAction(string label, Action action, bool ready)
+        {
+            _footerAction = () =>
+            {
+                GUI.enabled = ready && !_jobRunningForLayout;
+                if (GUILayout.Button(label, TranslationPanelTheme.Primary, GUILayout.MinWidth(0f))) action();
+                GUI.enabled = true;
+            };
+        }
+
+        private static void DrawTaskFooter()
+        {
+            var client = _domain == WorkbenchDomain.F12Settings;
+            var title = _toolsForLayout ? "工具" : _appearanceForLayout ? "外观" : _startForLayout ? "首页" :
+                !client && (_methodForLayout || _serverSnapshotForLayout == null || _serverLockedForLayout) ? "服务端游戏文本" :
+                client && _selectedTab == 2 && _machineWeb ? "网页回填" : WorkbenchTabs(_domain, _serverAdminForLayout)[_selectedTab];
+            var target = client && !_appearanceForLayout && !_startForLayout &&
+                UsesBatchPluginSelection(_selectedTab, _machineWeb) ? _batchPlan.SelectedPlugins + " 个插件" :
+                client && _snapshots.Count != 0 ? PluginDisplayName(_snapshots[_pluginIndex]) :
+                !client ? ServerRoleLabel : "F12";
+            GUILayout.BeginVertical(TranslationPanelTheme.Toolbar);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(Content(title + " · " + target, "当前任务 · " + title + " · " + target),
+                TranslationPanelTheme.SingleLine, GUILayout.MinWidth(0f));
+            if (HasUnsavedManualDraft) GUILayout.Label("未保存 1 条", TranslationPanelTheme.Caption, GUILayout.ExpandWidth(false));
+            else if (_stepStatus != null) GUILayout.Label(_stepStatus, TranslationPanelTheme.Caption, GUILayout.ExpandWidth(false));
+            GUILayout.EndHorizontal();
+            if (!_toolsForLayout && !_appearanceForLayout && !_startForLayout && !_overviewForLayout && client && _snapshots.Count > 0 && !_jobRunningForLayout)
+                DrawPrimaryAction();
+            if (!_jobRunningForLayout) DrawTaskNavigation(client);
+            DrawJobStatus();
+            GUILayout.EndVertical();
+        }
+
+        private static bool OnApiPage =>
+                !_toolsForLayout && !_appearanceForLayout && !_startForLayout && !_overviewForLayout &&
+                _selectedTab == MethodTab(1, _domain, _serverAdminForLayout) &&
+                (_domain == WorkbenchDomain.F12Settings || (!_serverLockedForLayout && !_methodForLayout && _serverSnapshotForLayout != null));
+
+        private static void DrawTaskNavigation(bool client)
+        {
+            GUILayout.BeginHorizontal();
+            if (_toolsForLayout)
+            {
+                if (NavButton("返回工作台", "收起工具，继续当前任务", false)) ToggleTools();
+            }
+            else if (_appearanceForLayout)
+            {
+                if (NavButton("返回工作台", "继续之前的任务", false)) { ToggleAppearance(); RequestGuiRefresh(); }
+            }
+            else if (_startForLayout)
+            {
+                if (_snapshots.Count > 0 && NavButton("抓取编辑", "点击设置文字，定位人工编辑。", false)) ToggleCapture();
+                if (NavButton("作者工作区 ›", "人工编辑、API 批量翻译、机器翻译及回填", true)) NavigateClient(0, overview: true);
+            }
+            else
+            {
+                if (_previousStep != null)
+                {
+                    if (NavButton("‹ 上一步", "返回当前任务的上一步", false)) _previousStep();
+                }
+                else if (NavButton("返回首页", "回到插件状态和快捷操作", false)) NavigateClient(0, home: true);
+                if (_overviewForLayout && _snapshots.Count > 0)
+                {
+                    if (GUILayout.Button(Content("开始编辑 ›", "编辑当前插件的人工译文"), TranslationPanelTheme.Primary, GUILayout.MinWidth(0f)))
+                        NavigateClient(0);
+                }
+                else if (_footerAction != null) _footerAction();
+                else if (!_overviewForLayout && _stepStatus == null && client && NavButton("翻译工作区", "返回翻译方式选择", false))
+                    NavigateClient(0, overview: true);
+            }
+            GUI.enabled = true;
             GUILayout.EndHorizontal();
         }
 
@@ -830,12 +1269,28 @@ namespace ConfigurationManagerZhCn
             _captureActive = false;
             _pendingCapture = null;
             _capturedItem = null;
-            GUI.FocusControl(null);
-            RequestGuiRefresh();
+            WorkbenchGui.FocusControl(null);
         }
 
         private static string[] WorkbenchTabs(WorkbenchDomain domain, bool admin) =>
             domain == WorkbenchDomain.F12Settings ? Tabs : admin ? ServerAdminTabs : ServerPlayerTabs;
+
+        private static string TabHelp(string label)
+        {
+            switch (label)
+            {
+                case "人工精翻": return "选一项设置，自己修改并预览译文。";
+                case "AI 批量": return "选定范围后，使用 AI 翻译平台批量翻译。";
+                case "机器翻译": return "使用机器翻译平台翻译所选文本。";
+                case "显示范围": return "选择哪些类型的 F12 设置显示汉化。";
+                case "翻译更新": return "检查插件更新后新增、改变或移除的原文。";
+                case "人工译文": return "导出待译游戏文本，校对后回填。";
+                case "人工投稿": return "将人工译文提交给服主审核。";
+                case "译文校对": return "核对服务端已有译文，处理待审核的投稿。";
+                case "文件检查": return "查看服务端译文文件及原文基准。";
+                default: return label;
+            }
+        }
 
         internal static int ClampWorkbenchTab(int tab, WorkbenchDomain domain, bool admin) =>
             Math.Max(0, Math.Min(tab, WorkbenchTabs(domain, admin).Length - 1));
@@ -846,65 +1301,121 @@ namespace ConfigurationManagerZhCn
             if (capabilities == null)
                 return;
 
-            GUILayout.BeginVertical(GUI.skin.box);
+            GUILayout.BeginVertical(TranslationPanelTheme.Inset);
             GUILayout.BeginHorizontal();
-            GUILayout.Label(Content("●  服务端已连接",
-                "已检测到兼容的 SimpleTranslatorCS 服务端组件。"),
-                TranslationPanelTheme.ConnectionStatus, GUILayout.ExpandWidth(false));
-            GUILayout.FlexibleSpace();
-            GUILayout.Label((string.IsNullOrWhiteSpace(capabilities.ServerVersion) ? "未知版本" : "v" + capabilities.ServerVersion) +
-                (capabilities.FikaDetected ? " · Fika" : "") +
-                " · " + (_serverLockedForLayout ? "待验证" : _serverAdminForLayout ? "管理员" : "普通模式"),
-                TranslationPanelTheme.Muted, GUILayout.ExpandWidth(false));
+            var snapshot = _serverSnapshotForLayout;
+            var compact = snapshot != null && !_serverLockedForLayout && !_methodForLayout;
+            var version = string.IsNullOrWhiteSpace(capabilities.ServerVersion) ? "未知版本" : "v" + capabilities.ServerVersion;
+            var server = (capabilities.FikaDetected ? "Fika 联机" : "服务端") + " · " + version;
+            var role = _playerForLayout ? "玩家投稿 · 本机翻译" : _serverAdminForLayout ?
+                (capabilities.FikaDetected ? "全服正式译文" : "自动更新到游戏") : "投稿需服主审核";
+            GUILayout.Label(Content(compact ? role : server, server + "\n" + ServerTranslationFeature.DomainTooltip),
+                TranslationPanelTheme.SingleLine, GUILayout.MinWidth(0f));
+            if (compact) DrawServerToolsToggle();
             GUILayout.EndHorizontal();
-            GUILayout.Label(_serverLockedForLayout ? ServerWorkbenchClient.WorkbenchLockedMessage :
-                "拉取正式译文，或用自己的 API 密钥提交候选译文。", TranslationPanelTheme.Muted);
 
-            if (!_serverLockedForLayout) DrawServerConnectionActions(capabilities);
-            if (capabilities.WriteAuthRequired || capabilities.FikaDetected)
+            if (!_serverLockedForLayout && !string.IsNullOrEmpty(_indexMessageForLayout))
             {
-                var validation = ServerWorkbenchClient.AdminValidationState;
-                var savedColor = GUI.color;
-                GUI.color = validation == "verified" ? new Color(0.65f, 1f, 0.7f) : validation == "rejected" ? new Color(1f, 0.6f, 0.6f) : new Color(1f, 0.9f, 0.55f);
-                GUILayout.BeginVertical(GUI.skin.box);
-                GUI.color = savedColor;
-                var savedContentColor = GUI.contentColor;
-                GUI.contentColor = Color.white;
-                var statusColor = validation == "verified" ? (TranslationPanelTheme.LightCards ? "#006B2D" : "#79F59A") : validation == "rejected"
-                    ? (TranslationPanelTheme.LightCards ? "#A01010" : "#FF7777") : (TranslationPanelTheme.LightCards ? "#805600" : "#FFDD66");
-                var statusText = validation == "verified" ? "管理员权限已验证 · 正式译文写入" : validation == "rejected" ? "管理员密钥无效 · 请更换后重新验证"
-                    : validation == "empty" ? (_serverLockedForLayout ? "管理员密钥未填写" : "玩家模式 · 管理员密钥未填写")
-                    : "管理员密钥尚未验证 · 请点击验证管理员密钥";
-                GUILayout.Label("<color=" + statusColor + ">" + statusText + "</color>", TranslationPanelTheme.RichPreview);
-                GUI.contentColor = savedContentColor;
-                var before = _serverAdminKey;
-                GUILayout.Label(Content(capabilities.FikaDetected ? "服务端管理员密钥（Fika）" : "管理员密钥（普通玩家留空）",
-                    "管理员可以推送、更新和拉取；密钥位于服务端 workbench-admin.jsonc。"), TranslationPanelTheme.Muted);
-                GUILayout.BeginHorizontal();
-                _serverAdminKey = _showServerAdminKey
-                    ? GUILayout.TextField(_serverAdminKey ?? string.Empty, GUILayout.MinWidth(0f))
-                    : GUILayout.PasswordField(_serverAdminKey ?? string.Empty, '●', GUILayout.MinWidth(0f));
-                if (GUILayout.Button(_showServerAdminKey ? "隐藏" : "显示", GUILayout.Width(48f)))
-                    _showServerAdminKey = !_showServerAdminKey;
-                if (GUILayout.Button("清空", GUILayout.Width(48f)))
-                    _serverAdminKey = string.Empty;
-                GUILayout.EndHorizontal();
-                if (before != _serverAdminKey)
+                DrawIndexProgress();
+                if (snapshot != null && !_playerForLayout && !_serverConnectionForLayout)
+                    DrawServerReadCatalog("刷新可翻译文本");
+            }
+            if (_serverLockedForLayout)
+            {
+                if (_readOnlyPlayerForLayout)
                 {
-                    ServerWorkbenchClient.AdminKey = _serverAdminKey;
+                    GUILayout.Label(Content("玩家 · 只读", "服主未开放投稿。可同步已发布译文、查询本人回执，或重新检查投稿权限。"), TranslationPanelTheme.Caption);
+                    DrawServerUseTranslations(capabilities);
+                    GUILayout.BeginHorizontal();
+                    GUI.enabled = !_jobRunningForLayout && !_serverReadingForLayout;
+                    DrawServerContributionReceipt(capabilities);
+                    if (GUILayout.Button(Content("刷新权限", "服主重新开放投稿后，点击这里读取可投稿文本。")))
+                    {
+                        _chooseServerMethod = true;
+                        _requestedTab = 2;
+                        StartServerRefresh();
+                        RequestGuiRefresh();
+                    }
+                    GUI.enabled = true;
+                    GUILayout.EndHorizontal();
                 }
-                GUI.enabled = !_jobRunningForLayout && !ServerWorkbenchClient.Refreshing &&
-                    (!_serverLockedForLayout || !string.IsNullOrWhiteSpace(_serverAdminKey));
-                if (GUILayout.Button("验证管理员密钥")) { StartServerRefresh(); RequestGuiRefresh(); }
-                GUI.enabled = true;
-                GUILayout.EndVertical();
+                else GUILayout.Label(Content("只读模式", "加入游戏后即可使用服主已发布的中文。通过返回 F12 编辑本机设置。"), TranslationPanelTheme.Caption);
+                DrawServerAccessOptions(capabilities);
+            }
+            else if (_playerForLayout && (!compact || _serverConnectionForLayout))
+            {
+                if (!compact) GUILayout.Label(Content("玩家投稿 · 本机翻译", "服主审核后全服生效。平台密钥只发给你选择的翻译平台。"), TranslationPanelTheme.Caption);
+                DrawServerUseTranslations(capabilities);
+                GUILayout.BeginHorizontal();
+                DrawServerReadCatalog(snapshot == null ? "查看可投稿文本" : "刷新投稿目录", playerOnly: true);
+                DrawServerContributionReceipt(capabilities);
+                GUILayout.EndHorizontal();
+                DrawServerAccessOptions(capabilities);
+            }
+            else if (snapshot == null)
+            {
+                GUILayout.Label(Content("已发布译文", "只想用现成汉化，可以直接更新到当前游戏。"), TranslationPanelTheme.Caption);
+                DrawServerUseTranslations(capabilities);
+                if (capabilities.WriteAuthRequired && !_serverAdminForLayout && capabilities.SupportsFeature("admin-access"))
+                {
+                    if (_localSoloForLayout)
+                    {
+                        GUILayout.Label(Content("本机授权", "要补翻物品、任务等文本，先查看缺哪些中文。工作台会尝试读取本机 SPT 的管理密钥。"), TranslationPanelTheme.Caption);
+                        DrawServerReadCatalog("连接本机并翻译", localAuthorization: true);
+                        DrawServerAccessOptions(capabilities);
+                    }
+                    else
+                    {
+                        GUILayout.Label(Content("需要管理员验证", "要翻译新文本，请验证一次服务端密钥。本次连接内可以继续使用。"), TranslationPanelTheme.Caption);
+                        DrawServerAccess(capabilities);
+                    }
+                }
+                else DrawServerReadCatalog("查看待翻译文本");
+            }
+
+            if (!_serverLockedForLayout && !_playerForLayout && (!compact || _serverConnectionForLayout))
+            {
+                if (snapshot != null)
+                {
+                    if (!compact) GUILayout.Label(Content(_serverAdminForLayout ? (capabilities.FikaDetected ? "管理员 · 全服发布" : "管理员 · 正式译文") : "玩家 · 待审核",
+                        _serverAdminForLayout ? "保存或批准后会更新服务端正式译文。" : "服主批准投稿后，其他玩家才能使用。"), TranslationPanelTheme.Caption);
+                    GUILayout.BeginHorizontal();
+                    if (capabilities.FikaDetected) DrawServerUseTranslations(capabilities);
+                    GUI.enabled = !_jobRunningForLayout;
+                    if (_serverAdminForLayout && capabilities.SupportsFeature("contribution-review") && _selectedTab != 3 &&
+                        GUILayout.Button("审核玩家投稿")) OpenContributionReview();
+                    GUI.enabled = true;
+                    GUILayout.EndHorizontal();
+                }
+                if (!compact) DrawServerToolsToggle();
+                if (_serverConnectionForLayout)
+                {
+                    if (snapshot != null) DrawServerReadCatalog("刷新可翻译文本");
+                    else if (!_serverAdminForLayout && capabilities.SupportsFeature("contribution-review"))
+                        DrawServerReadCatalog("协助服主翻译", playerOnly: true);
+                    if (snapshot != null && !capabilities.FikaDetected) DrawServerUseTranslations(capabilities);
+                    if (snapshot != null && _serverAdminForLayout && capabilities.SupportsFeature("hot-reload"))
+                    {
+                        GUI.enabled = !_jobRunningForLayout;
+                        if (GUILayout.Button(Content(capabilities.FikaDetected ? "发布服务端已安装的译文" : "应用服务端已安装的译文",
+                            "适合刚安装或改过 JSONC 汉化文件的情况。")))
+                        {
+                            RequestServerWrite("应用已安装的译文", "重新读取服务器上的 JSONC 译文文件并发布。", ServerWorkbenchClient.ReloadAsync);
+                            RequestGuiRefresh();
+                        }
+                        GUI.enabled = true;
+                    }
+                    if ((snapshot != null || _serverAdminForLayout) && (capabilities.WriteAuthRequired || capabilities.FikaDetected))
+                        DrawServerAccessOptions(capabilities);
+                    DrawServerHistory(capabilities);
+                }
             }
             GUILayout.EndVertical();
 
             if (_serverLockedForLayout) return;
-            if (_recoverableJobForLayout != null && !_jobRunningForLayout)
+            if (!_playerForLayout && _recoverableJobForLayout != null && !_jobRunningForLayout)
             {
-                if (GUILayout.Button("查询上次翻译任务（不发送 API）"))
+                if (GUILayout.Button(Content("查询上次任务", "仅查询任务进度，不发送翻译请求。")))
                 {
                     BeginJob("正在查询上次服务端任务", 0, paid: true);
                     _serverJobActive = true;
@@ -912,21 +1423,159 @@ namespace ConfigurationManagerZhCn
                     _job = RunServerJobAsync(null, "ai", false, _recoverableJobForLayout);
                 }
             }
-            if (capabilities.SupportsFeature("contribution-receipts") && GUILayout.Button("查询我的人工投稿回执"))
+            if (snapshot == null)
+            {
+                if (_sourceBlockedForLayout) return;
+                if (_serverReadingForLayout)
+                    DrawNotice("正在查找未汉化的游戏文本…", false);
+                else if (!string.IsNullOrWhiteSpace(_serverErrorForLayout))
+                    DrawNotice("未能读取游戏文本：" + _serverErrorForLayout, true);
+                return;
+            }
+            if (snapshot.RestartRequired)
+                DrawNotice("部分任务、对话或文件变更需重启服务端后生效。", true);
+
+            if (_methodForLayout)
+            {
+                var count = snapshot.Entries.Count;
+                GUILayout.Label(Content(_sourceBlockedForLayout ? "等待更新目录" : count == 0 ? "当前没有待译文本" : count + " 条待译",
+                    _serverAdminForLayout ? "可先试译最多 5 条，合格译文将保存。" : "核对译文后提交服主审核。"), TranslationPanelTheme.Inset);
+                return;
+            }
+            if (_playerForLayout && _selectedTab != 2)
+                DrawPlayerGuide(snapshot, _selectedTab == 0);
+            else if (!_serverAdminForLayout)
+            {
+                if (_selectedTab == 0) DrawApiGuide(snapshot);
+                else if (_selectedTab == 1) DrawMachineGuide(snapshot);
+                else DrawServerManualGuide(snapshot);
+            }
+            else if (_selectedTab == 0) DrawServerManualGuide(snapshot);
+            else if (_selectedTab == 1) DrawApiGuide(snapshot);
+            else if (_selectedTab == 2) DrawMachineGuide(snapshot);
+            else if (_selectedTab == 3) DrawServerScope(snapshot);
+            else DrawServerBaseline(snapshot);
+        }
+
+        private static void DrawServerToolsToggle()
+        {
+            if (GUILayout.Button(Content(_serverConnectionForLayout ? "收起操作" : "服务端操作",
+                "刷新目录、同步译文、查询记录与管理员验证"), TranslationPanelTheme.Nav, GUILayout.Width(92f)))
+            {
+                _showServerConnection = !_serverConnectionForLayout;
+                RequestGuiRefresh();
+            }
+        }
+
+        private static void DrawServerAccessOptions(ServerTranslationCapabilities capabilities)
+        {
+            if (_serverAdminForLayout) { DrawServerAccess(capabilities); return; }
+            if (GUILayout.Button(_serverAdminFormForLayout ? "收起管理员验证" : "服主验证"))
+            {
+                _showServerAdminForm = !_serverAdminFormForLayout;
+                _showServerAdminKey = false;
+                RequestGuiRefresh();
+            }
+            if (_serverAdminFormForLayout) DrawServerAccess(capabilities);
+        }
+
+        private static void DrawServerAccess(ServerTranslationCapabilities capabilities)
+        {
+            if (_serverAdminForLayout)
+            {
+                GUI.enabled = !_jobRunningForLayout && !_serverReadingForLayout;
+                if (GUILayout.Button(Content(_confirmExitAdmin ? "确认退出并清除未存草稿" : "退出管理",
+                    "清除本次授权、未保存的服务端编辑和待确认的发布操作。已发布的译文保持不变。")))
+                {
+                    if (!_confirmExitAdmin) _confirmExitAdmin = true;
+                    else
+                    {
+                        ClearServerCredentials();
+                        _showServerAdminForm = _showServerConnection = false;
+                        _requestedTab = 2;
+                        SetStatus("已退出管理。");
+                    }
+                    RequestGuiRefresh();
+                }
+                GUI.enabled = true;
+                return;
+            }
+            var validation = _serverAdminKey == ServerWorkbenchClient.AdminKey ? ServerWorkbenchClient.AdminValidationState :
+                string.IsNullOrWhiteSpace(_serverAdminKey) ? "empty" : "unverified";
+            var savedColor = GUI.color;
+            GUI.color = validation == "verified" ? new Color(0.65f, 1f, 0.7f) : validation == "rejected" ? new Color(1f, 0.6f, 0.6f) : new Color(1f, 0.9f, 0.55f);
+            GUILayout.BeginVertical(GUI.skin.box);
+            GUI.color = savedColor;
+            var savedContentColor = GUI.contentColor;
+            GUI.contentColor = Color.white;
+            var statusColor = validation == "verified" ? (TranslationPanelTheme.LightCards ? "#006B2D" : "#79F59A") : validation == "rejected"
+                ? (TranslationPanelTheme.LightCards ? "#A01010" : "#FF7777") : (TranslationPanelTheme.LightCards ? "#805600" : "#FFDD66");
+            var statusText = validation == "verified" ? "已获得编辑权限" : validation == "rejected" ? "验证失败，请核对服务端密钥"
+                : validation == "empty" ? "编辑权限待验证" : "请确认后验证密钥";
+            GUILayout.Label("<color=" + statusColor + ">" + statusText + "</color>", TranslationPanelTheme.RichPreview);
+            GUI.contentColor = savedContentColor;
+            GUILayout.Label(Content("服务端管理员密钥", "在服务端 user/mods/Volcano-SimpleTranslator/workbench-admin.jsonc 查找 adminKey。仅本次连接使用。"),
+                TranslationPanelTheme.Muted);
+            GUI.enabled = !_jobRunningForLayout;
+            GUILayout.BeginHorizontal();
+            _serverAdminKey = _showServerAdminKey
+                ? GUILayout.TextField(_serverAdminKey ?? string.Empty, 256, GUILayout.MinWidth(0f))
+                : GUILayout.PasswordField(_serverAdminKey ?? string.Empty, '●', 256, GUILayout.MinWidth(0f));
+            if (GUILayout.Button(_showServerAdminKey ? "隐藏" : "显示", GUILayout.Width(48f)))
+                _showServerAdminKey = !_showServerAdminKey;
+            if (GUILayout.Button("清空", GUILayout.Width(48f)))
+            {
+                _serverAdminKey = string.Empty;
+                _showServerAdminKey = false;
+                ServerWorkbenchClient.AdminKey = string.Empty;
+            }
+            GUILayout.EndHorizontal();
+            if (_serverAddressForLayout?.IsLoopback == true && GUILayout.Button("定位本机密钥文件"))
+                RunUiAction(FileLocationOpener.OpenLocalServerKeyLocation);
+            var canVerify = !capabilities.FikaDetected || _serverAddressForLayout != null;
+            if (!canVerify)
+                DrawNotice("暂时无法确认当前服务器与玩家会话。请进入主菜单后再验证。", true);
+            GUI.enabled = !_jobRunningForLayout && !_serverReadingForLayout && canVerify &&
+                !string.IsNullOrWhiteSpace(_serverAdminKey);
+            if (GUILayout.Button("验证并打开翻译", TranslationPanelTheme.Primary))
+            {
+                _showServerAdminKey = false;
+                _serverAdminKey = _serverAdminKey.Trim();
+                ServerWorkbenchClient.AdminKey = _serverAdminKey;
+                _chooseServerMethod = !_localSoloForLayout;
+                StartServerRefresh();
+                RequestGuiRefresh();
+            }
+            GUI.enabled = true;
+            GUILayout.EndVertical();
+        }
+
+        private static void DrawServerContributionReceipt(ServerTranslationCapabilities capabilities)
+        {
+            if (capabilities.SupportsFeature("contribution-receipts") && GUILayout.Button(Content("我的回执", "查询本玩家最近五次投稿的审核结果。")))
                 StartServerOperation("读取投稿回执", async () =>
                 {
                     var response = await ServerWorkbenchClient.GetContributionReceiptAsync(string.Empty).ConfigureAwait(false);
                     var receipts = (response["entries"] as JArray ?? new JArray()).OfType<JObject>().ToArray();
-                    if (receipts.Length == 0) return "当前玩家没有可查的人工投稿。";
+                    if (receipts.Length == 0) return "当前玩家没有可查的投稿。";
                     return string.Join("\n\n", receipts.Select(receipt =>
                     {
                         ServerWorkbenchClient.DescribeContributionReceipt(receipt, out var detail, out _);
                         return "投稿 " + (string)receipt["submissionId"] + "\n" + detail;
                     }));
                 });
-            if (capabilities.SupportsFeature("job-history"))
+        }
+
+        private static void DrawServerHistory(ServerTranslationCapabilities capabilities)
+        {
+            GUILayout.BeginHorizontal();
+            DrawServerContributionReceipt(capabilities);
+            var showHistory = capabilities.SupportsFeature("job-history");
+            var loadHistory = showHistory && GUILayout.Button("最近任务");
+            GUILayout.EndHorizontal();
+            if (showHistory)
             {
-                if (GUILayout.Button("读取最近的服务端任务"))
+                if (loadHistory)
                     StartServerOperation("读取任务记录", async () =>
                     {
                         var recent = await ServerWorkbenchClient.GetRecentJobsAsync().ConfigureAwait(false);
@@ -943,72 +1592,26 @@ namespace ConfigurationManagerZhCn
                             job.Rejected + " · " + job.JobId, TranslationPanelTheme.Muted);
                     }
             }
-            if (capabilities.SupportsFeature("live-sync")) GUILayout.Label("自动同步：" + ServerLocaleSynchronizer.Status, TranslationPanelTheme.Muted);
-            if (!_serverAdminForLayout)
-            {
-                DrawNotice("普通玩家可拉取正式译文，也可自费提交候选译文；候选须经管理员审核才会生效。", false);
-            }
-
-            var snapshot = _serverSnapshotForLayout;
-            if (snapshot == null)
-            {
-                DrawNotice(ServerWorkbenchClient.Refreshing ? "正在扫描服务端词条与 JSONC 文件…" :
-                    string.IsNullOrWhiteSpace(ServerWorkbenchClient.Error) ? "尚未取得服务端目录，请点击“读取可译目录”。" :
-                    "目录读取失败：" + ServerWorkbenchClient.Error, false);
-                return;
-            }
-            if (snapshot.RestartRequired)
-                DrawNotice("手动文件启用状态已修改。重启服务端后会按新选择重新构建完整语言层。", true);
-            if (capabilities.SupportsFeature("manual-exchange")) DrawExchange(true, snapshot);
-
-            if (!_serverAdminForLayout)
-            {
-                if (_selectedTab == 0) DrawServerAi(snapshot);
-                else if (_selectedTab == 1) DrawServerMachine(snapshot);
-                else DrawNotice("每次最多提交 30 条候选译文。提交后管理员会在“译文校对”中审核；在审核前其他玩家看不到这些译文。", false);
-            }
-            else if (_selectedTab == 0) DrawServerManualFiles(snapshot);
-            else if (_selectedTab == 1) DrawServerAi(snapshot);
-            else if (_selectedTab == 2) DrawServerMachine(snapshot);
-            else if (_selectedTab == 3) DrawServerScope(snapshot);
-            else DrawServerBaseline(snapshot);
+            if (capabilities.SupportsFeature("live-sync")) GUILayout.Label("同步状态：" + ServerLocaleSynchronizer.Status, TranslationPanelTheme.Muted);
         }
 
-        private static void DrawServerConnectionActions(ServerTranslationCapabilities capabilities)
+        private static void DrawServerReadCatalog(string label, bool playerOnly = false, bool localAuthorization = false)
         {
-            GUILayout.BeginHorizontal();
-            GUI.enabled = !_jobRunningForLayout && !ServerWorkbenchClient.Refreshing;
-            if (GUILayout.Button(Content(ServerWorkbenchClient.Refreshing ? "读取中…" : _serverAdminForLayout ? "刷新管理目录" : "读取可译目录",
-                "读取服务端待翻目录；填写管理员密钥后也会验证管理权限。"), GUILayout.MinWidth(0f)))
+            GUI.enabled = !_jobRunningForLayout && !_serverReadingForLayout &&
+                (!playerOnly || string.IsNullOrWhiteSpace(ServerWorkbenchClient.AdminKey));
+            if (GUILayout.Button(Content(_serverReadingForLayout ? "正在读取…" : label,
+                "只读取待译清单。选好来源、平台并确认任务后才会调用翻译接口。"),
+                _serverSnapshotForLayout == null ? TranslationPanelTheme.Primary : TranslationPanelTheme.Skin.button, GUILayout.MinWidth(0f)))
             {
-                StartServerRefresh();
-                RequestGuiRefresh();
-            }
-            var remaining = ServerWorkbenchClient.PullRemainingSeconds;
-            GUI.enabled = !_jobRunningForLayout && remaining == 0;
-            if (capabilities.SupportsFeature("pull-sync") && GUILayout.Button(Content(
-                remaining > 0 ? "等待 " + remaining + " 秒" : "拉取译文",
-                "只同步服务端已生效的文本，不重新读取磁盘文件。普通玩家受服务端冷却限制。"), GUILayout.MinWidth(0f)))
-            {
-                StartServerOperation("拉取服务端译文", ServerWorkbenchClient.PullAsync);
-                RequestGuiRefresh();
-            }
-            GUI.enabled = !_jobRunningForLayout && _serverAdminForLayout;
-            if (capabilities.SupportsFeature("hot-reload") && GUILayout.Button(Content("更新并拉取",
-                "管理员：重新读取服务端 JSONC，并将已生效文本同步到当前客户端。"), GUILayout.MinWidth(0f)))
-            {
-                StartServerOperation("重新加载服务端译文", ServerWorkbenchClient.ReloadAsync);
+                StartServerRefresh(localAuthorization);
                 RequestGuiRefresh();
             }
             GUI.enabled = true;
-            GUILayout.EndHorizontal();
         }
 
         private static void DrawServerManualFiles(ServerWorkbenchSnapshot snapshot)
         {
-            GUILayout.Label("手动精翻文件", TranslationPanelTheme.Section);
-            GUILayout.Label("列出 translations/ch 和兼容目录 db/locales/ch 中的手写 JSONC。@legacy/ 表示旧路径。开关同步游戏文本；对话文件仍可能需要重启服务端。",
-                TranslationPanelTheme.Muted);
+            GUILayout.Label(Content("译文文件 · 手动精翻", "列出 translations/ch 和兼容目录 db/locales/ch 中的手写 JSONC。@legacy/ 表示旧路径。开关同步游戏文本；对话文件仍可能需要重启服务端。"), TranslationPanelTheme.Section);
             var files = snapshot.Files.Where(file => file.Kind == "manual").ToList();
             if (files.Count == 0)
             {
@@ -1020,10 +1623,15 @@ namespace ConfigurationManagerZhCn
                 GUILayout.BeginVertical(GUI.skin.box);
                 GUI.enabled = !_jobRunningForLayout;
                 GUILayout.BeginHorizontal();
-                var enabled = TranslationPanelTheme.Toggle(file.Enabled, Content(file.Path,
-                    file.RequiresRestart
-                        ? "此 Dialogue 人工 JSONC 在服务端启动时应用；切换后需重启服务端。关闭不会删除文件。"
-                        : "启用后此人工 JSONC 参与服务端启动预加载与热加载。关闭不会删除文件。"));
+                var shared = _serverCapabilitiesForLayout.FikaDetected;
+                var enabled = file.Enabled;
+                if (shared)
+                    GUILayout.Label((file.Enabled ? "已启用 · " : "已停用 · ") + file.Path, TranslationPanelTheme.Muted);
+                else
+                    enabled = TranslationPanelTheme.Toggle(file.Enabled, Content(file.Path,
+                        file.RequiresRestart
+                            ? "此 Dialogue 人工 JSONC 在服务端启动时应用；切换后需重启服务端。"
+                            : "启用后此人工 JSONC 参与服务端启动预加载与热加载。"));
                 if (GUILayout.Button(Content("打开", FileLocationOpener.ServerPathTooltip(file.Path)), GUILayout.Width(54f)))
                     RunUiAction(() => FileLocationOpener.OpenServerTranslation(file.Path));
                 GUILayout.EndHorizontal();
@@ -1032,42 +1640,26 @@ namespace ConfigurationManagerZhCn
                     (!file.BaselineKnown ? "尚未建立基准" : file.ChangedCount == 0 ? "原文基准无变化" :
                         "与上次基准不同 " + file.ChangedCount + " 个") +
                     (file.RequiresRestart ? " · Dialogue 需重启生效" : string.Empty), TranslationPanelTheme.Muted);
+                GUI.enabled = !_jobRunningForLayout;
+                if (shared && GUILayout.Button(file.Enabled ? "停用此文件" : "启用此文件")) enabled = !file.Enabled;
+                GUI.enabled = true;
                 GUILayout.EndVertical();
                 if (enabled != file.Enabled)
                 {
                     var path = file.Path;
-                    StartServerOperation("保存文件开关 · " + path,
+                    RequestServerWrite("保存译文文件设置", (enabled ? "启用译文文件 " : "停用译文文件 ") + TrimForReview(path) + "。",
                         () => ServerWorkbenchClient.SetFileEnabledAsync(path, enabled));
                     RequestGuiRefresh();
                 }
             }
         }
 
-        private static void DrawServerAi(ServerWorkbenchSnapshot snapshot)
-        {
-            GUILayout.Label("服务端 AI 翻译", TranslationPanelTheme.Section);
-            GUILayout.Label(_serverProvider?.GlossarySource == "server"
-                ? "本次在服务端执行的 AI 翻译使用服务器术语表。"
-                : "服务端 AI 翻译由服务器提供术语参考。", TranslationPanelTheme.Muted);
-            DrawServerRangeSelection(snapshot);
-            DrawServerProvider("ai");
-            DrawServerStart(snapshot, true);
-        }
-
-        private static void DrawServerMachine(ServerWorkbenchSnapshot snapshot)
-        {
-            GUILayout.Label("服务端机器翻译", TranslationPanelTheme.Section);
-            DrawServerRangeSelection(snapshot);
-            DrawServerProvider("machine");
-            DrawServerStart(snapshot, false);
-        }
-
-        private static void DrawServerProvider(string mode)
+        private static bool DrawServerProvider(string mode)
         {
             if (!ServerTranslationFeature.Capabilities.SupportsFeature("client-api-key"))
             {
                 DrawNotice("当前 SimpleTranslatorCS 尚不支持自带 API 密钥，请更新服务端组件。", true);
-                return;
+                return false;
             }
             GUILayout.BeginVertical(GUI.skin.box);
             if (_serverProvider == null)
@@ -1082,7 +1674,7 @@ namespace ConfigurationManagerZhCn
             if (_serverProvider != null)
             {
                 var required = mode == "ai" ? (string)_serverOptions?["provider"] != "Ollama 本地模型" : (string)_serverMachineOptions?["provider"] != "LibreTranslate";
-                GUILayout.Label(required ? "我的 API 密钥（必填，本次会话）" : "我的 API 密钥（可选，本次会话）",
+                GUILayout.Label(required ? "翻译平台 API 密钥（必填，本次会话）" : "翻译平台 API 密钥（可选，本次会话）",
                     TranslationPanelTheme.Muted);
                 GUILayout.BeginHorizontal();
                 var current = mode == "ai" ? _serverAiApiKey : _serverMachineApiKey;
@@ -1102,18 +1694,17 @@ namespace ConfigurationManagerZhCn
                 _serverMachineAppId = GUILayout.TextField(_serverMachineAppId ?? string.Empty);
             }
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("校验配置"))
+            if (GUILayout.Button("读取平台配置"))
             {
                 StartServerOperation("校验服务端供应商", async () =>
                 {
-                    var receivedState = await ServerWorkbenchClient.GetProviderStatusAsync().ConfigureAwait(false);
-                    ServerWorkbenchClient.PublishOperationState(() => _serverProvider = receivedState);
+                    await LoadServerProviderAsync().ConfigureAwait(false);
                     return "已读取服务端供应商状态。";
                 });
                 RequestGuiRefresh();
             }
-            GUI.enabled = ServerCredentialsReady(mode) && !_jobRunningForLayout;
-            if (GUILayout.Button("测试 API"))
+            GUI.enabled = !_sourceBlockedForLayout && ServerCredentialsReady(mode) && !_jobRunningForLayout;
+            if (GUILayout.Button("测试接口（可能计费）"))
             {
                 StartServerJob(null, mode, true);
                 RequestGuiRefresh();
@@ -1131,6 +1722,7 @@ namespace ConfigurationManagerZhCn
                 else { _serverMachineProfile=(string)presets[next]["id"]; _serverMachineOptions=null; _serverMachineApiKey=_serverMachineAppId=""; _chooseServerMachineProvider=false; }
                 RequestGuiRefresh();
             }
+            return true;
         }
 
         private static JObject[] ServerPresets(string mode)
@@ -1213,7 +1805,7 @@ namespace ConfigurationManagerZhCn
                     GUILayout.Label("参数适配器（代理接口可手动指定）", TranslationPanelTheme.Muted);
                     var adapters = new[] { "auto", "generic", "openai", "deepseek", "qwen", "gemini" };
                     var adapter = Math.Max(0, Array.IndexOf(adapters, (string)_serverOptions["adapter"]));
-                    _serverOptions["adapter"] = adapters[DrawSelectionButtons(adapter, adapters, 3, GUI.skin.button)];
+                    _serverOptions["adapter"] = adapters[DrawSelectionButtons(adapter, adapters, Narrow ? 1 : 2, TranslationPanelTheme.PluginButton)];
                 }
             }
             if (!drawAdvanced) { ApplyServerProfileSelection(presets, index, next); return; }
@@ -1227,23 +1819,22 @@ namespace ConfigurationManagerZhCn
             _serverOptions["model"] = DrawModelSelection(ServerModels, context, ready,
                 refresh => ServerWorkbenchClient.GetModelsAsync(key, profileId, revision, refresh, modelOptions),
                 (string)_serverOptions["model"], models);
-            GUILayout.Label(ServerWorkbenchClient.IsAdmin ? "管理员可选择查询到的模型或手动输入 ID。" : "玩家查询和手动输入均限管理员批准的模型范围。", TranslationPanelTheme.Muted);
-            GUILayout.Label("思考强度", TranslationPanelTheme.Muted);
+            GUILayout.Label(Content("模型范围", ServerWorkbenchClient.IsAdmin ? "管理员可选择查询到的模型或手动输入 ID。" : "玩家查询和手动输入均限管理员批准的模型范围。"), TranslationPanelTheme.Caption);
+            GUILayout.Label(Content("思考强度", "能否关闭思考取决于接口和模型。预算只能收紧管理员上限。"), TranslationPanelTheme.Muted);
             var levels = new[] { "default", "off", "low", "medium", "high" };
             var reasoning = Math.Max(0, Array.IndexOf(levels, (string)_serverOptions["reasoning"]));
-            _serverOptions["reasoning"] = levels[DrawSelectionButtons(reasoning, levels, 5, GUI.skin.button)];
+            _serverOptions["reasoning"] = levels[DrawSelectionButtons(reasoning, levels, Narrow ? 2 : 3, TranslationPanelTheme.Nav)];
             ServerOptionSlider("每批条数", "batchSize", 1, 60, 40);
             ServerOptionSlider("输入字符预算", "maxInputCharacters", 1000, 60000, 12000);
             ServerOptionSlider("输出 token 上限", "maxOutputTokens", 256, 32768, 8192);
-            ServerOptionSlider("失败重试", "retryCount", 0, 3, 1);
             ServerOptionSlider("请求超时（秒）", "timeoutSeconds", 10, 600, 90);
             ServerOptionSlider("请求次数上限", "maxRequests", 0, 1000, 100);
             ServerOptionSlider("任务 token 预算", "maxReportedTokens", 0, 1000000, 0);
-            _serverOptions["jsonOutput"] = TranslationPanelTheme.Toggle((bool?)_serverOptions["jsonOutput"] != false, "JSON 输出模式");
-            GUILayout.Label("服务端 AI 读取服务端 Mod/glossary/eft.zh-CN.tsv；由运营者编辑，玩家不能改写。仅发送当前批次匹配词条。", TranslationPanelTheme.Muted);
-            GUILayout.Label("附加术语要求（保留管理员术语）", TranslationPanelTheme.Muted);
+            if (TranslationFoundation.TranslationRequestPolicy.SupportsJsonObject((string)_serverOptions["endpoint"]))
+                _serverOptions["jsonOutput"] = TranslationPanelTheme.Toggle((bool?)_serverOptions["jsonOutput"] != false, "JSON 输出模式");
+            else GUILayout.Label(Content("Claude · 自动适配 JSON", "Claude 兼容接口自动省略 json_object，返回内容仍按 JSON 校验。"), TranslationPanelTheme.Caption);
+            GUILayout.Label(Content("附加术语要求", "保留管理员术语。服务端读取 Mod/glossary/eft.zh-CN.tsv，只发送当前批次匹配词条。"), TranslationPanelTheme.Muted);
             _serverOptions["extraPrompt"] = GUILayout.TextArea((string)_serverOptions["extraPrompt"] ?? string.Empty, GUILayout.MinHeight(40f));
-            GUILayout.Label("本次预算只能收紧管理员上限。off 是否能关闭思考取决于接口和模型；超时与格式错误不会自动重发。", TranslationPanelTheme.Muted);
             ApplyServerProfileSelection(presets, index, next);
         }
 
@@ -1262,19 +1853,21 @@ namespace ConfigurationManagerZhCn
             _serverOptions[name] = (int)GUILayout.HorizontalSlider(value, min, max);
         }
 
-        private static void DrawExchange(bool server, ServerWorkbenchSnapshot snapshot)
+        private static void DrawExchange(bool server, ServerWorkbenchSnapshot snapshot, bool guided = false)
         {
-            var drawExchange = _exchangeOpen;
-            var packForLayout = _exchange;
-            _exchangeOpen = TranslationPanelTheme.Toggle(_exchangeOpen, "AI 网页 / 离线手动回填（无需 API 密钥）");
-            if (!drawExchange) return;
+            var packForLayout = _exchangeForLayout;
+            if (!guided)
+            {
+                _exchangeOpen = TranslationPanelTheme.Toggle(_exchangeOpen, "AI 网页 / 离线手动回填（无需 API 密钥）");
+                if (!_exchangeOpenForLayout) return;
+            }
             GUILayout.BeginVertical(GUI.skin.box);
             var names = new[] { "DeepSeek", "ChatGPT", "Gemini", "通义" };
             var urls = new[] { "https://chat.deepseek.com/", "https://chatgpt.com/", "https://gemini.google.com/", "https://www.qianwen.com/" };
-            _aiWebsite = DrawSelectionButtons(_aiWebsite, names, 4, GUI.skin.button);
-            GUILayout.Label(server ? "按当前来源导出待译文本；管理员可保存，玩家可提交待审核。" : "导出当前插件所选范围内的缺失文本，回填后保存为人工译文。", TranslationPanelTheme.Muted);
-            GUI.enabled = !_jobRunningForLayout;
-            if (GUILayout.Button("复制待译 JSON 提示词并打开网页"))
+            _aiWebsite = DrawSelectionButtons(_aiWebsite, names, Narrow ? 2 : 4, TranslationPanelTheme.Nav);
+            GUILayout.Label(Content("导出与回填", server ? "按当前来源导出待译文本；管理员可保存，玩家可提交待审核。" : "导出当前插件所选范围内的缺失文本，回填后保存为人工译文。"), TranslationPanelTheme.Caption);
+            GUI.enabled = !_jobRunningForLayout && (!server || !_sourceBlockedForLayout);
+            if (GUILayout.Button(Content("复制并打开网页", "将待译 JSON 和提示词复制到剪贴板，打开所选翻译网页。")))
             {
                 RunUiAction(() =>
                 {
@@ -1282,14 +1875,16 @@ namespace ConfigurationManagerZhCn
                     if (server)
                     {
                         _exchange.Revision = snapshot.Revision;
-                        _exchange.Server.AddRange(snapshot.Entries.Where(item => ! _serverSourcesInitialized || ServerSourceSelection.Contains(item.SourceGroup))
+                        _exchange.PlayerOnly = _playerForLayout;
+                        _exchange.Generation = _apiServerGeneration;
+                        _exchange.Server.AddRange(snapshot.Entries.Where(item => !item.ManualOnly && PlayerItem(item).CanRequest() && (!_serverSourcesInitialized || ServerSourceSelection.Contains(item.SourceGroup)))
                             .Take(ServerWorkbenchClient.IsAdmin ? 100 : 30));
                     }
                     else
                     {
                         var inventory = JsoncLocalization.GetInventory(_snapshots[_pluginIndex]);
                         if (inventory.Error != null) throw new InvalidOperationException(inventory.Error);
-                        _exchange.Local.AddRange(_snapshots[_pluginIndex].CreateWorkItems(GetTranslationScope()).Where(item => !inventory.ValidIds.Contains(item.Id)).Take(100));
+                        _exchange.Local.AddRange(_snapshots[_pluginIndex].CreateWorkItems(GetTranslationScope()).Where(item => item.CanRequest() && !inventory.ValidIds.Contains(item.Id)).Take(100));
                     }
                     if (_exchange.Local.Count + _exchange.Server.Count == 0) throw new InvalidOperationException("当前范围没有待译文本。");
                     GUIUtility.systemCopyBuffer = _exchange.Prompt();
@@ -1300,11 +1895,15 @@ namespace ConfigurationManagerZhCn
             }
             if (packForLayout != null && server == (packForLayout.Server.Count > 0))
             {
-                GUILayout.Label("已导出 " + (_exchange.Local.Count + _exchange.Server.Count) + " 条。将 JSON 译文贴回，校验后确认保存：", TranslationPanelTheme.Muted);
+                GUI.enabled = !_jobRunningForLayout;
+                GUILayout.Label(Content("已导出 " + (_exchange.Local.Count + _exchange.Server.Count) + " 条", "贴回 JSON 译文，校验后确认保存。"), TranslationPanelTheme.Caption);
                 _exchangeText = GUILayout.TextArea(_exchangeText, GUILayout.MinHeight(80f), GUILayout.MinWidth(0f));
                 _exchangeKeepOriginal = TranslationPanelTheme.Toggle(_exchangeKeepOriginal, "明确保留与原文相同的词条（专有名词）");
                 if (GUILayout.Button("校验回填 JSON")) RunUiAction(() => SetStatus("校验通过 " + _exchange.Parse(_exchangeText, _exchangeKeepOriginal).Count + " 条；请确认内容后保存。"));
-                if (GUILayout.Button(server ? "校验并提交人工译文" : "校验并保存人工译文", TranslationPanelTheme.Primary))
+                if (server) GUI.enabled = ConfirmDraftRevision(packForLayout, snapshot,
+                    () => packForLayout.Parse(_exchangeText, _exchangeKeepOriginal).Keys) && !_jobRunningForLayout;
+                if (GUILayout.Button(!server ? "校验并保存人工译文" : !_serverAdminForLayout ? "提交给服主审核" :
+                    _serverCapabilitiesForLayout.FikaDetected ? "校验并发布人工译文" : "校验并保存到游戏", TranslationPanelTheme.Primary))
                 {
                     RunUiAction(() =>
                     {
@@ -1312,20 +1911,24 @@ namespace ConfigurationManagerZhCn
                         if (server)
                         {
                             var pack = _exchange; var keep = _exchangeKeepOriginal;
-                            StartServerOperation("提交人工回填", () => ServerWorkbenchClient.SubmitManualAsync(pack, values, keep));
+                            if (_serverAdminForLayout)
+                                RequestServerWrite("保存人工译文", "将这次校验通过的 " + values.Count + " 条人工译文保存到当前服务器。",
+                                    () => ServerWorkbenchClient.SubmitManualAsync(pack, values, keep));
+                            else StartServerOperation("提交给服主审核", () => ServerWorkbenchClient.SubmitManualAsync(pack, values, keep));
                         }
                         else
                         {
                             var selected = _snapshots.FirstOrDefault(item => item.Guid == _exchange.Local[0].PluginGuid);
                             if (selected == null) throw new InvalidOperationException("插件已变化，请重新导出。");
                             var current = TranslationWorkItem.Index(selected.CreateWorkItems());
-                            if (_exchange.Local.Any(item => !current.ContainsKey(item.Id) || current[item.Id].Source != item.Source))
-                                throw new InvalidOperationException("插件原文已变化，请重新导出。");
+                            if (_exchange.Local.Any(item => !current.TryGetValue(item.Id, out var now) || !item.SameRevision(now)))
+                                throw new InvalidOperationException("插件原文或语境已变化，请重新导出。");
                             foreach (var group in _exchange.Local.Where(item => values.ContainsKey(item.Id)).GroupBy(item => item.PluginGuid))
                                 JsoncLocalization.SaveLayer(group.Key, TranslationLayer.Manual, group, values);
                             RequestManagerRefresh(); SetStatus("人工回填已保存 " + values.Count + " 条。");
                         }
                     });
+                    RequestGuiRefresh();
                 }
             }
             GUI.enabled = true;
@@ -1355,6 +1958,11 @@ namespace ConfigurationManagerZhCn
 
         internal static void ClearServerCredentials()
         {
+            _confirmExitAdmin = false;
+            _serverPendingValue = _serverReviewValue = _serverReviewQuery = _serverReviewGroup = "";
+            _serverPendingLoadedId = null;
+            _showServerAdminKey = false;
+            _pendingServerPublish = null;
             _serverAdminKey = _serverAiApiKey = _serverMachineApiKey = _serverMachineAppId = string.Empty;
             ServerWorkbenchClient.AdminKey = string.Empty;
             _serverProvider = null;
@@ -1364,10 +1972,21 @@ namespace ConfigurationManagerZhCn
             _chooseServerAiProvider = _chooseServerMachineProvider = false; _serverNextProvider = -1;
             ServerModels = new AiModelSelection();
             _serverReviewPage = new ServerReviewPage();
+            _reviewPublished = false;
             _serverReviewIndex = 0;
             _serverReviewLoadedId = null;
             _serverRecentJobs = null;
-            _serverPending = new List<ServerContributionEntry>();
+            _pendingPage = new ServerContributionPage();
+            _inlineEntry = null;
+            _inlinePack = null;
+            _inlineSnapshot = null;
+            _inlineMatches = null;
+            _inlineText = _inlineSearch = "";
+            _inlineIndex = 0;
+            _playerDraft = null;
+            _openServerRequested = false;
+            _quickManualPending = false;
+            _chooseServerMethod = false;
             _exchange = null;
         }
 
@@ -1384,8 +2003,9 @@ namespace ConfigurationManagerZhCn
             _serverSelectionSnapshot = snapshot;
             if (!_serverSourcesInitialized)
             {
-                ServerSourceSelection.UnionWith(snapshot.SourceGroups.Select(group => group.Id));
-                _serverSourcesInitialized = true;
+                var first = snapshot.SourceGroups.FirstOrDefault(group => group.EntryCount > 0);
+                if (first != null) ServerSourceSelection.Add(first.Id);
+                _serverSourcesInitialized = first != null;
             }
             var known = new HashSet<string>(snapshot.SourceGroups.Select(group => group.Id), StringComparer.OrdinalIgnoreCase);
             ServerSourceSelection.IntersectWith(known);
@@ -1394,7 +2014,11 @@ namespace ConfigurationManagerZhCn
         private static void DrawServerRangeSelection(ServerWorkbenchSnapshot snapshot)
         {
             GUILayout.BeginVertical(GUI.skin.box);
-            GUILayout.Label("自动扫描结果", TranslationPanelTheme.Section);
+            GUILayout.Label("选择文本来源", TranslationPanelTheme.Section);
+            var autoCount = snapshot.CountAutomatic(ServerSourceSelection);
+            GUILayout.Label(Content("AI 可处理 " + autoCount + "　需核对 " + (snapshot.CountEntries(ServerSourceSelection) - autoCount),
+                "已选来源的条目。人工编辑可查看全部。目录排除或保护 " + snapshot.ProtectedCount +
+                " 条，已检查局部任务和对话 " + snapshot.LocalCount + " 条。"), TranslationPanelTheme.Caption);
             GUILayout.BeginHorizontal();
             if (GUILayout.Button(Content("全选", "选择原版/未归属分组以及扫描到的所有 Mod 文件夹。")))
             {
@@ -1419,47 +2043,74 @@ namespace ConfigurationManagerZhCn
                 if (selectedAfter) ServerSourceSelection.Add(group.Id); else ServerSourceSelection.Remove(group.Id);
             }
             var selected = snapshot.CountEntries(ServerSourceSelection);
-            GUILayout.Label("当前将处理 " + selected + " 条严格缺失中文的键值。", TranslationPanelTheme.Muted);
+            DrawMeter(snapshot.Entries.Count == 0 ? 0f : (float)selected / snapshot.Entries.Count);
             GUILayout.EndVertical();
-            if (selected >= 1000)
+            if (_playerForLayout) GUILayout.Label(Content("每批最多 30 条", "先在本机校对，再提交给服主。"), TranslationPanelTheme.Caption);
+            else if (selected >= 1000)
                 DrawNotice("本次文本数量较大。任务会在服务端后台分批执行；可按来源文件夹缩小范围。", true);
             else
-                DrawNotice("只处理英文存在，且中文缺失、为空或与英文完全相同的键值；已有有效中文不会被覆盖。", false);
+                GUILayout.Label(Content("仅补齐缺译项", "AI 可判断短名与混排，普通机翻跳过。已有中文默认保护。"), TranslationPanelTheme.Caption);
         }
 
         private static void DrawServerStart(ServerWorkbenchSnapshot snapshot, bool ai)
         {
-            var count = snapshot.CountEntries(ServerSourceSelection);
-            var ready = ServerCredentialsReady(ai ? "ai" : "machine");
+            var count = snapshot.CountAutomatic(ServerSourceSelection, ai);
+            var ready = !_sourceBlockedForLayout && ServerCredentialsReady(ai ? "ai" : "machine");
             var supported = ServerTranslationFeature.Capabilities.SupportsFeature("client-api-key");
-            GUILayout.Label(ServerWorkbenchClient.IsAdmin
-                ? "将处理 " + count + " 条缺失中文的游戏文本；服务端按批保存。"
-                : "本次最多处理 " + Math.Min(30, count) + " / " + count + " 条，结果仅进入管理员待审队列。",
+            var shared = _serverCapabilitiesForLayout.FikaDetected;
+            GUILayout.Label(_serverAdminForLayout
+                ? "将处理 " + count + " 条缺失中文的游戏文本。" + (shared
+                    ? "译文按批保存为全服正式译文，并更新到当前游戏。"
+                    : "译文按批保存，完成后自动更新到游戏。")
+                : "本次最多处理 " + Math.Min(30, count) + " / " + count + " 条，译文等待服主审核。",
                 TranslationPanelTheme.Muted);
-            GUILayout.BeginHorizontal();
-            if (ai) DrawPaidStopButton();
-            GUI.enabled = !_jobRunningForLayout && supported && ready && count > 0 && (!ai || !_plugin.AiStopped.Value);
-            if (GUILayout.Button(Content(_jobRunningForLayout ? "翻译进行中…" : ServerWorkbenchClient.IsAdmin
-                    ? ai ? "开始 API 精翻" : "开始机器翻译" : "自费翻译并提交审核",
-                "由 SimpleTranslatorCS 在服务端扫描、调用 API 和校验；普通玩家的结果等待管理员审核。"),
-                TranslationPanelTheme.Primary, GUILayout.ExpandWidth(true)))
+            var destination = _serverAddressForLayout?.GetComponents(UriComponents.SchemeAndServer, UriFormat.SafeUnescaped) ?? "当前 SPT 服务端";
+            GUILayout.Label("执行位置：" + destination + "。填写的翻译平台密钥将交给这台服务器调用，费用由供应商结算。", TranslationPanelTheme.Muted);
+            if (!supported)
             {
-                StartServerJob(snapshot, ai ? "ai" : "machine", false);
+                DrawNotice("当前 SimpleTranslatorCS 尚不支持自带 API 密钥，请更新服务端组件。", true);
+                return;
+            }
+            if (ai) DrawApiReviewHelp(snapshot, count, "确认所选来源和条数后再开始。");
+            else if (!ready) GUILayout.Label("请先回到翻译平台，确认服务端配置与翻译平台密钥。", TranslationPanelTheme.Muted);
+            var offerTrial = ai && _serverAdminForLayout && _serverCapabilitiesForLayout.SupportsFeature("ai-task-options");
+            GUI.enabled = !_jobRunningForLayout && ready && count > 0 && !_plugin.AiStopped.Value;
+            if (offerTrial &&
+                GUILayout.Button(shared ? "试译并发布 " + Math.Min(count, ApiTrialSize) + " 条" : "试译 " + Math.Min(count, ApiTrialSize) + " 条",
+                    TranslationPanelTheme.Primary))
+                ConfirmServerTranslation(snapshot, true, true);
+            GUI.enabled = !_jobRunningForLayout && ready && count > 0 && (!ai || !_plugin.AiStopped.Value);
+            if (GUILayout.Button(Content(_jobRunningForLayout ? "翻译进行中…" : _serverAdminForLayout
+                    ? shared ? "开始翻译并发布" : "开始翻译" : "自费翻译并提交审核",
+                "由 SimpleTranslatorCS 在服务端扫描、调用 API 和校验；普通玩家的结果等待管理员审核。"),
+                offerTrial ? TranslationPanelTheme.SecondaryAction : TranslationPanelTheme.Primary, GUILayout.ExpandWidth(true)))
+            {
+                ConfirmServerTranslation(snapshot, ai, false);
                 RequestGuiRefresh();
             }
             GUI.enabled = true;
-            GUILayout.EndHorizontal();
         }
 
         private static void DrawServerScope(ServerWorkbenchSnapshot snapshot)
         {
-            GUILayout.Label("服务端译文校对", TranslationPanelTheme.Section);
-            DrawServerContributions();
+            if (_serverCapabilitiesForLayout.SupportsFeature("contribution-review"))
+            {
+                GUILayout.BeginHorizontal();
+                var submissions = NavButton("投稿审核", "审核玩家提交的候选译文", !_reviewPublishedForLayout);
+                var published = NavButton("已有译文", "按来源、原文和译文层筛选校对", _reviewPublishedForLayout);
+                GUILayout.EndHorizontal();
+                if ((submissions && _reviewPublishedForLayout) || (published && !_reviewPublishedForLayout))
+                {
+                    _reviewPublished = published;
+                    _scroll = _sideScroll = Vector2.zero;
+                    RequestGuiRefresh();
+                }
+                if (!_reviewPublishedForLayout) { DrawServerContributions(); return; }
+            }
             GUILayout.BeginVertical(GUI.skin.box);
             var modern = ServerTranslationFeature.Capabilities.SupportsFeature("review-catalog");
-            GUILayout.Label(modern ? "查看已有译文和已知原文版本。点击查询应用筛选。" :
-                "显示服务端生成记录。修改后由服务端校验原文、占位符与富文本。",
-                TranslationPanelTheme.Muted);
+            GUILayout.Label(Content("筛选译文", modern ? "查看已有译文和已知原文版本。点击查询应用筛选。" :
+                "显示服务端生成记录。修改后由服务端校验原文、占位符与富文本。"), TranslationPanelTheme.Caption);
             if (modern)
             {
                 GUILayout.Label("搜索编号、原文、译文或来源", TranslationPanelTheme.Muted);
@@ -1470,9 +2121,10 @@ namespace ConfigurationManagerZhCn
                     name.IndexOf(_serverReviewGroup, StringComparison.OrdinalIgnoreCase) >= 0).Take(3))
                     if (GUILayout.Button(group)) _serverReviewGroup = group;
                 _serverReviewLayer = DrawSelectionButtons(_serverReviewLayer,
-                    new[] { "全部", "人工", "AI", "机翻", "已有中文" }, 5, TranslationPanelTheme.Tab);
+                    new[] { "全部", "人工", "AI", "机翻", "已有中文" }, Narrow ? 3 : 5, TranslationPanelTheme.Tab);
                 _serverReviewChangesOnly = TranslationPanelTheme.Toggle(_serverReviewChangesOnly, "仅原文已变化");
             }
+            GUI.enabled = !_jobRunningForLayout && !_sourceBlockedForLayout;
             if (GUILayout.Button("刷新校对列表"))
             {
                 ReadServerReviewPage(1);
@@ -1488,7 +2140,9 @@ namespace ConfigurationManagerZhCn
                 if (page.Page < totalPages && GUILayout.Button("下一页")) ReadServerReviewPage(page.Page + 1);
                 GUILayout.EndHorizontal();
             }
+            GUI.enabled = true;
             var entries = page.Entries;
+            if (entries.Count == 0 && _sourceBlockedForLayout) { GUILayout.EndVertical(); return; }
             if (entries.Count == 0) DrawNotice("当前筛选范围没有可校对译文。", false);
             else
             {
@@ -1508,21 +2162,29 @@ namespace ConfigurationManagerZhCn
                 if (entry.Stale)
                 {
                     DrawNotice("英文原文已变化，请对照后确认译文是否仍适用。", true);
-                    GUILayout.Label("基准原文", TranslationPanelTheme.Muted);
+                    GUILayout.Label("之前    /    基准原文", TranslationPanelTheme.Muted);
                     GUILayout.TextArea(entry.PreviousSource ?? string.Empty, GUILayout.MinHeight(45f));
                 }
-                if (entry.Mode == "published") GUILayout.Label("保存后建立一条人工译文覆盖。", TranslationPanelTheme.Muted);
+                if (entry.Mode == "published") GUILayout.Label(Content("新建人工覆盖", "保存后建立一条人工译文覆盖。"), TranslationPanelTheme.Caption);
                 GUILayout.Label("英文原文", TranslationPanelTheme.Muted);
-                GUILayout.TextArea(entry.Source ?? string.Empty, GUILayout.MinHeight(52f));
+                GUILayout.Label(entry.Source ?? string.Empty, TranslationPanelTheme.Inset, GUILayout.MinHeight(52f));
                 GUILayout.Label("校对后的中文", TranslationPanelTheme.Muted);
                 _serverReviewValue = GUILayout.TextArea(_serverReviewValue ?? string.Empty, GUILayout.MinHeight(84f));
-                GUI.enabled = !_jobRunningForLayout && (modern || !entry.Stale) && !string.IsNullOrWhiteSpace(_serverReviewValue);
-                if (GUILayout.Button("保存校对译文", TranslationPanelTheme.Primary))
+                var changed = _serverCapabilitiesForLayout.SupportsFeature(SourceIndexStatus.Feature) &&
+                    entry.CatalogRevision != _serverSnapshotForLayout.Revision;
+                GUI.enabled = !_sourceBlockedForLayout && !_jobRunningForLayout;
+                if (changed)
+                {
+                    DrawNotice("目录已经更新。请先核对当前词条，校对框中的内容会保留。", true);
+                    if (GUILayout.Button("核对当前词条")) RecheckReview(entry, page.Page);
+                }
+                GUI.enabled = GUI.enabled && !changed && (modern || !entry.Stale) && !string.IsNullOrWhiteSpace(_serverReviewValue);
+                if (GUILayout.Button(_serverCapabilitiesForLayout.FikaDetected ? "发布校对译文" : "保存校对译文", TranslationPanelTheme.Primary))
                 {
                     var selected = entry;
                     var value = _serverReviewValue;
                     var read = ServerReviewQuery(page.Page);
-                    StartServerOperation("保存校对译文", async () =>
+                    RequestServerWrite("保存校对译文", "发布这条校对译文。\n" + TrimForReview(value), async () =>
                     {
                         var result = await ServerWorkbenchClient.SaveReviewAsync(selected, value).ConfigureAwait(false);
                         return await ServerWorkbenchClient.WithFollowupAsync(result, async () =>
@@ -1548,12 +2210,32 @@ namespace ConfigurationManagerZhCn
             return () => ServerWorkbenchClient.GetReviewAsync(page, text, layer, group, changedOnly);
         }
 
+        private static void RecheckReview(ServerReviewEntry entry, int page)
+        {
+            var read = ServerReviewQuery(page);
+            StartServerOperation("正在核对校对原文", async () =>
+            {
+                var current = await read().ConfigureAwait(false);
+                var match = current.Entries.FirstOrDefault(row => row.Id == entry.Id && row.Mode == entry.Mode);
+                if (match == null || match.Source != entry.Source || match.SourceGroup != entry.SourceGroup ||
+                    match.Translation != entry.Translation || match.Stale != entry.Stale)
+                    return "词条已变化或不在当前页，请保留编辑内容后重新查询。";
+                ServerWorkbenchClient.PublishOperationState(() => entry.CatalogRevision = match.CatalogRevision);
+                return "当前词条未变化，请确认校对内容后保存。";
+            });
+        }
+
         private static void ReadServerReviewPage(int page)
         {
             var read = ServerReviewQuery(page);
             StartServerOperation("读取校对列表", async () =>
             {
-                var result = await read().ConfigureAwait(false);
+                ServerReviewPage result;
+                try { result = await read().ConfigureAwait(false); }
+                catch (ServerWorkbenchException ex) when (ex.IndexUnavailable != null)
+                {
+                    return "已保留校对内容，请在索引就绪后重新查询。";
+                }
                 SetServerReviewPage(result);
                 return "已读取 " + result.Entries.Count + " 条译文。";
             });
@@ -1574,19 +2256,46 @@ namespace ConfigurationManagerZhCn
         {
             if (!ServerTranslationFeature.Capabilities.SupportsFeature("contribution-review")) return;
             GUILayout.BeginVertical(GUI.skin.box);
-            GUILayout.Label("玩家候选译文 · 已加载 " + _serverPending.Count + " 条", TranslationPanelTheme.Section);
-            if (GUILayout.Button("刷新待审列表"))
+            var page = _pendingPageForLayout;
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("共 " + page.Total + " 条  ·  本页待审 " + page.Entries.Count(row => !row.Stale) +
+                "  ·  过期 " + page.Entries.Count(row => row.Stale), TranslationPanelTheme.Caption, GUILayout.MinWidth(0f));
+            GUI.enabled = !_jobRunningForLayout;
+            if (GUILayout.Button(Content("刷新", "刷新待审列表"), GUILayout.Width(62f))) RefreshContributions(page.Page);
+            GUILayout.EndHorizontal();
+            if (page.Pages > 1)
             {
-                StartServerOperation("读取玩家候选译文", async () =>
+                GUILayout.BeginHorizontal();
+                GUI.enabled = !_jobRunningForLayout && page.Page > 1;
+                if (GUILayout.Button("上一页")) RefreshContributions(page.Page - 1);
+                GUILayout.Label(page.Page + " / " + page.Pages, TranslationPanelTheme.Muted);
+                GUI.enabled = !_jobRunningForLayout && page.Page < page.Pages;
+                if (GUILayout.Button("下一页")) RefreshContributions(page.Page + 1);
+                GUILayout.EndHorizontal();
+            }
+            GUI.enabled = true;
+            DrawPendingEntry();
+            GUILayout.EndVertical();
+        }
+
+        private static void RefreshContributions(int page = 1)
+        {
+            StartServerOperation("读取玩家候选译文", async () =>
+            {
+                var received = await ServerWorkbenchClient.GetPendingContributionsAsync(page).ConfigureAwait(false);
+                ServerWorkbenchClient.PublishOperationState(() =>
                 {
-                    var receivedState = await ServerWorkbenchClient.GetPendingContributionsAsync().ConfigureAwait(false);
-                    ServerWorkbenchClient.PublishOperationState(() => _serverPending = receivedState);
+                    _pendingPage = received;
                     _serverPendingIndex = 0;
                     _serverPendingLoadedId = null;
-                    return "已读取 " + _serverPending.Count + " 条候选译文。";
                 });
-                RequestGuiRefresh();
-            }
+                return "共 " + received.Total + " 条候选译文。";
+            });
+            RequestGuiRefresh();
+        }
+
+        private static void DrawPendingEntry()
+        {
             if (_serverPending.Count == 0)
                 GUILayout.Label("目前没有待审核的玩家译文。", TranslationPanelTheme.Muted);
             else
@@ -1606,41 +2315,40 @@ namespace ConfigurationManagerZhCn
                     TranslationPanelTheme.Muted);
                 if (entry.Stale) DrawNotice("原文或缺失状态已变化；此条只能拒绝。", true);
                 GUILayout.Label("英文原文", TranslationPanelTheme.Muted);
-                GUILayout.TextArea(entry.Source ?? string.Empty, GUILayout.MinHeight(52f));
+                GUILayout.Label(entry.Source ?? string.Empty, TranslationPanelTheme.Inset, GUILayout.MinHeight(52f));
                 GUILayout.Label("候选译文（批准前可修改）", TranslationPanelTheme.Muted);
                 _serverPendingValue = GUILayout.TextArea(_serverPendingValue ?? string.Empty, GUILayout.MinHeight(84f));
                 GUILayout.BeginHorizontal();
-                GUI.enabled = !_jobRunningForLayout && !entry.Stale && !string.IsNullOrWhiteSpace(_serverPendingValue);
-                if (GUILayout.Button("批准并生效", TranslationPanelTheme.Primary))
+                GUI.enabled = !_sourceBlockedForLayout && !_jobRunningForLayout && !entry.Stale && !string.IsNullOrWhiteSpace(_serverPendingValue);
+                if (GUILayout.Button(_serverCapabilitiesForLayout.FikaDetected ? "批准并发布" : "批准并生效", TranslationPanelTheme.Primary))
                     DecideServerContribution(entry, true, _serverPendingValue);
                 GUI.enabled = !_jobRunningForLayout;
                 if (GUILayout.Button("拒绝")) DecideServerContribution(entry, false, string.Empty);
                 GUI.enabled = true;
                 GUILayout.EndHorizontal();
             }
-            GUILayout.EndVertical();
         }
 
         private static void DecideServerContribution(ServerContributionEntry entry, bool approve, string translation)
         {
-            StartServerOperation(approve ? "批准候选译文" : "拒绝候选译文", async () =>
+            var page = _pendingPageForLayout.Page;
+            Func<Task<string>> decide = async () =>
             {
                 var result = await ServerWorkbenchClient.DecideContributionAsync(entry, approve, translation).ConfigureAwait(false);
                 return await ServerWorkbenchClient.WithFollowupAsync(result, async () =>
                 {
-                    var receivedState = await ServerWorkbenchClient.GetPendingContributionsAsync().ConfigureAwait(false);
-                    ServerWorkbenchClient.PublishOperationState(() => _serverPending = receivedState);
-                    _serverPendingLoadedId = null;
+                    var receivedState = await ServerWorkbenchClient.GetPendingContributionsAsync(page).ConfigureAwait(false);
+                    ServerWorkbenchClient.PublishOperationState(() => _pendingPage = receivedState);
                 }).ConfigureAwait(false);
-            });
+            };
+            if (approve) RequestServerWrite("批准候选译文", "发布这条玩家提交的译文。\n" + TrimForReview(translation), decide);
+            else StartServerOperation("拒绝候选译文", decide);
             RequestGuiRefresh();
         }
 
         private static void DrawServerBaseline(ServerWorkbenchSnapshot snapshot)
         {
-            GUILayout.Label("文件原文基准", TranslationPanelTheme.Section);
-            GUILayout.Label("基准记录每个译文键上次对应的英文原文。游戏或 Mod 更新后，变化数量会按文件显示；更新基准不会删除译文。",
-                TranslationPanelTheme.Muted);
+            GUILayout.Label(Content("文件原文基准", "基准记录每个译文键上次对应的英文原文。游戏或 Mod 更新后，变化数量会按文件显示；更新基准不会删除译文。"), TranslationPanelTheme.Section);
             foreach (var file in snapshot.Files)
             {
                 GUILayout.BeginVertical(GUI.skin.box);
@@ -1660,43 +2368,56 @@ namespace ConfigurationManagerZhCn
             GUI.enabled = true;
         }
 
-        private static void StartServerRefresh()
+        internal static async Task LoadServerProviderAsync()
         {
-            StartServerOperation("刷新服务端目录", () => Task.Run(async () =>
+            var receivedState = await ServerWorkbenchClient.GetProviderStatusAsync().ConfigureAwait(false);
+            ServerWorkbenchClient.PublishOperationState(() => _serverProvider = receivedState);
+        }
+
+        private static void StartServerRefresh(bool localAuthorization = false)
+        {
+            if (!ServerTranslationFeature.IsCurrentConnection(_apiServerGeneration)) return;
+            StartServerOperation("读取可翻译的游戏文本", () => Task.Run(async () =>
             {
-                var snapshot = await ServerWorkbenchClient.RefreshAsync().ConfigureAwait(false);
-                if (snapshot != null && ServerTranslationFeature.Capabilities.SupportsFeature("provider-status"))
-                {
-                    var receivedState = await ServerWorkbenchClient.GetProviderStatusAsync().ConfigureAwait(false);
-                    ServerWorkbenchClient.PublishOperationState(() => _serverProvider = receivedState);
-                }
+                var snapshot = await (localAuthorization ? ServerWorkbenchClient.RefreshWithLocalCredentialsAsync() :
+                    ServerWorkbenchClient.RefreshAsync()).ConfigureAwait(false);
+                if (snapshot != null && !ServerWorkbenchClient.FikaPlayer && ServerTranslationFeature.Capabilities?.SupportsFeature("provider-status") == true)
+                    await LoadServerProviderAsync().ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(ServerWorkbenchClient.AdminKey) && !ServerWorkbenchClient.IsAdmin)
                     return "管理员密钥未通过验证。请填写服务端 workbench-admin.jsonc 当前的 adminKey，并重新验证。";
+                if (ServerWorkbenchClient.FikaReadOnly) return "玩家投稿未开放，仍可更新译文和查询回执。";
                 if (!ServerWorkbenchClient.CanUseWorkbench) return ServerWorkbenchClient.WorkbenchLockedMessage;
-                return snapshot == null ? "当前为普通玩家模式：可手动拉取译文；管理员请核对密钥。"
-                    : (ServerWorkbenchClient.IsAdmin ? "管理员目录" : "玩家可译目录") +
-                      "已加载：发现 " + snapshot.Entries.Count + " 个待翻键值。";
+                if (snapshot == null && ServerWorkbenchClient.SourceBlocked)
+                    return "已连接。来源索引进度见上方，现有译文仍可使用。";
+                return snapshot == null ? "可以使用已有汉化。编辑游戏文本需要验证服务端密钥。"
+                    : "发现 " + snapshot.Entries.Count + " 条待翻译文本。";
             }));
         }
 
-        private static void StartServerJob(ServerWorkbenchSnapshot snapshot, string mode, bool test)
+        private static void StartServerJob(ServerWorkbenchSnapshot snapshot, string mode, bool test, string[] entryIds = null)
         {
             if (IsJobRunning()) return;
+            if (ServerWorkbenchClient.SourceBlocked) { SetStatus(ServerWorkbenchClient.IndexMessage); return; }
             if (ServerWorkbenchClient.RecoverableJobId() != null)
             {
                 SetStatus("请先查询上次服务端任务，确认任务结束后再开始新的翻译。");
                 return;
             }
-            if (mode == "ai" && (!CanStartApi() || !ServerTranslationFeature.IsCurrentConnection(_apiServerGeneration))) return;
-            BeginJob(test ? "服务端 API 校验" : "服务端翻译任务", test ? 1 : snapshot.Entries.Count, paid: mode == "ai");
+            if (!ServerTranslationFeature.IsCurrentConnection(_apiServerGeneration) ||
+                !ServerWorkbenchClient.CanUseWorkbench || ServerWorkbenchClient.IsAdmin != _serverAdminForLayout ||
+                (mode == "ai" && !CanStartApi())) return;
+            BeginJob(test ? "服务端 API 校验" : "服务端翻译任务", test ? 1 : entryIds?.Length ?? snapshot.CountAutomatic(ServerSourceSelection, mode == "ai"), paid: mode == "ai");
+            if (mode == "ai" && !test) _requestedApiGuideStep = 3;
+            if (mode == "machine" && !test) _requestedGuideStep = 3;
             _serverJobActive = true;
-            _job = RunServerJobAsync(snapshot, mode, test);
+            _job = RunServerJobAsync(snapshot, mode, test, entryIds: entryIds);
         }
 
-        private static async Task RunServerJobAsync(ServerWorkbenchSnapshot snapshot, string mode, bool test, string recoverId = null)
+        private static async Task RunServerJobAsync(ServerWorkbenchSnapshot snapshot, string mode, bool test, string recoverId = null, string[] entryIds = null)
         {
             var lifecycle = _lifecycleGeneration;
             var token = _cancellation.Token;
+            var canUpdateGame = _serverCapabilitiesForLayout?.SupportsFeature("pull-sync") == true;
             var diagnostics = new TranslationDiagnostics("服务端 " + mode + (test ? " API 测试" : " 翻译"),
                 Enumerable.Empty<TranslationWorkItem>(), new[] { _serverAiApiKey, _serverMachineApiKey, _serverMachineAppId, _serverAdminKey });
             _activeDiagnostics = diagnostics;
@@ -1711,7 +2432,7 @@ namespace ConfigurationManagerZhCn
                         ? _serverMachineAppId : string.Empty;
                     var job = recoverId != null ? await ServerWorkbenchClient.GetJobStatusAsync(recoverId).ConfigureAwait(false) :
                         await ServerWorkbenchClient.StartJobAsync(mode, snapshot == null ? string.Empty : snapshot.Revision,
-                        groups, test, apiKey, appId, mode == "ai" ? _serverProfile : _serverMachineProfile, mode == "ai" ? _serverOptions : null, providerRevision: _serverProvider?.Revision ?? string.Empty, machineOptions: _serverMachineOptions).ConfigureAwait(false);
+                        groups, test, apiKey, appId, mode == "ai" ? _serverProfile : _serverMachineProfile, mode == "ai" ? _serverOptions : null, entryIds: entryIds, providerRevision: _serverProvider?.Revision ?? string.Empty, machineOptions: _serverMachineOptions).ConfigureAwait(false);
                     var jobId = job.JobId;
                     diagnostics.Write("server-job", new JObject { ["jobId"] = jobId });
                     if (_serverStopRequested && job.State == "running") _ = RequestServerCancelAsync();
@@ -1740,10 +2461,10 @@ namespace ConfigurationManagerZhCn
                     var message = test ? "API 校验" + (job.State == "cancelled" ? "已取消" : "完成") :
                         (!job.Contribution ? "服务端翻译" : "候选译文提交") +
                         (job.State == "cancelled" ? "已取消" : "完成") + "：" +
-                        (!job.Contribution ? "保存 " : "待审 ") + job.Saved +
-                        " 条，隔离 " + job.Rejected + " 条。";
+                        (!job.Contribution ? "已保存 " : "待服主审核 ") + job.Saved +
+                        " 条，待人工复核 " + job.Rejected + " 条。";
                     SetStatus(test ? message : await ServerWorkbenchClient.WithFollowupAsync(message,
-                        ServerWorkbenchClient.RefreshAsync, ServerWorkbenchClient.IsAdmin ?
+                        ServerWorkbenchClient.RefreshAsync, !job.Contribution && canUpdateGame && ServerWorkbenchClient.IsAdmin ?
                             (Func<Task<string>>)ServerWorkbenchClient.PullAsync : null).ConfigureAwait(false));
                 }
             }
@@ -1854,35 +2575,39 @@ namespace ConfigurationManagerZhCn
 
         private static TranslationBatchPlan CreateBatchPlan(bool ai, IDictionary<string, TranslationInventory> inventories = null)
         {
-            return TranslationBatchPlan.Create(_snapshots, BatchSelection, GetTranslationScope(), ai, CurrentAiProfile(), _forceAi, _onlyMissing, inventories);
+            return TranslationBatchPlan.Create(_snapshots, BatchSelection, GetTranslationScope(), ai, CurrentAiProfile(), _forceAi, _onlyMissing, inventories,
+                TranslationSafety.IsChineseTarget(ai ? _plugin.TargetLanguage.Value : _plugin.MachineTargetLanguage.Value));
         }
 
         private static void DrawAppearance()
         {
             var appearance = _plugin.Appearance;
+            DrawThemePresets(appearance);
+            GUILayout.BeginVertical(GUI.skin.box);
             if (_scaleDraft < 1f) _scaleDraft = appearance.GuiScale.Value;
-            GUILayout.Label("F12 界面缩放 · " + (_scaleDraft * 100f).ToString("F0") + "%", TranslationPanelTheme.Section);
-            GUILayout.Label(_externalViewport
-                ? "缩放汉化工作台及其弹窗。4K 建议 200%。BetterBepInEx 菜单有独立的缩放设置。"
-                : "同时放大设置窗口、文字和工作台。4K 建议 200%。", TranslationPanelTheme.Muted);
+            GUILayout.Label(Content("F12 缩放 · " + (_scaleDraft * 100f).ToString("F0") + "%",
+                _externalViewport ? "仅缩放工作台和弹窗，BetterBepInEx 菜单单独设置。" : "同时缩放设置窗口、文字和工作台。"),
+                TranslationPanelTheme.Section);
             _scaleDraft = (float)Math.Round(GUILayout.HorizontalSlider(_scaleDraft, 1f, 3f) * 20f) / 20f;
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("应用缩放")) appearance.GuiScale.Value = _scaleDraft;
             if (GUILayout.Button("恢复 100%")) { _scaleDraft = 1f; appearance.GuiScale.Value = 1f; }
             GUILayout.EndHorizontal();
-            GUILayout.Space(6f);
-            var drawExpandedColor = _expandedColor;
-            GUILayout.Label("工作台配色", TranslationPanelTheme.Section);
-            GUILayout.Label("模板即选即用；自定义颜色可输入 HEX 或展开 RGB 滑块，点击应用后保存。", TranslationPanelTheme.Muted);
-            var selected = Array.IndexOf(WorkbenchAppearance.Presets, appearance.Preset.Value);
-            var preset = DrawSelectionButtons(selected, WorkbenchAppearance.Presets, 3, TranslationPanelTheme.Tab);
-            if (preset != selected)
+            GUILayout.EndVertical();
+            GUILayout.BeginVertical(GUI.skin.box);
+            GUILayout.Label("交互与动效", TranslationPanelTheme.Section);
+            DrawBooleanSetting(appearance.ReduceMotion, "减少动态效果");
+            if (!_externalViewport)
+                DrawBooleanSetting(appearance.ToolbarExpanded, "展开顶部工具栏");
+            GUILayout.EndVertical();
+            if (GUILayout.Button(_customForLayout ? "收起自定义调色" : "自定义调色   ·   HEX / RGB", TranslationPanelTheme.SecondaryAction))
             {
-                appearance.Preset.Value = WorkbenchAppearance.Presets[preset];
-                _colorDraft = null;
-                _expandedColor = -1;
+                _customOpen = !_customOpen;
                 RequestGuiRefresh();
             }
+            if (!_customForLayout) return;
+            GUILayout.BeginVertical(GUI.skin.box);
+            var drawExpandedColor = _expandedColor;
             if (_colorDraft == null) _colorDraft = appearance.GetPalette();
             GUILayout.Space(6f);
             var valid = true;
@@ -1935,17 +2660,7 @@ namespace ConfigurationManagerZhCn
             }
             GUI.enabled = true;
             if (GUILayout.Button("撤销未应用的颜色")) { _colorDraft = null; RequestGuiRefresh(); }
-            if (_externalViewport) return;
-            GUILayout.Space(8f);
-            GUILayout.Label("顶部工具栏", TranslationPanelTheme.Section);
-            var expanded = TranslationPanelTheme.Toggle(appearance.ToolbarExpanded.Value, "启动时展开（自动记住上次状态）");
-            if (expanded != appearance.ToolbarExpanded.Value)
-            {
-                appearance.ToolbarExpanded.Value = expanded;
-                if (!expanded) CloseDrawer();
-                RequestGuiRefresh();
-            }
-            GUILayout.Label("收起后保留“汉化 ▸”入口，已启用的译文模块继续生效。", TranslationPanelTheme.Muted);
+            GUILayout.EndVertical();
         }
 
         private static float DrawColorChannel(string label, float value)
@@ -1958,30 +2673,25 @@ namespace ConfigurationManagerZhCn
             return channel;
         }
 
-        private static void DrawManualSettings()
+        private static void DrawManualCapture()
         {
-            GUILayout.Label("人工校对", TranslationPanelTheme.Section);
-            GUILayout.Label("选择文本、输入译文、确认预览，然后保存。", TranslationPanelTheme.Muted);
-            DrawExchange(false, null);
-            if (GUILayout.Button(_captureActive ? "结束抓取 · 返回正常操作" : "鼠标抓取 · 点击配置列表中的目标",
+            if (GUILayout.Button(Content(_captureActive ? "结束抓取" : "鼠标抓取",
+                "悬停预览范围，点击插件名、分类、设置名或自定义控件进入编辑。抓取时不会执行按钮或开关原操作。"),
                 _captureActive ? TranslationPanelTheme.Selected : GUI.skin.button))
             {
                 ToggleCapture();
                 RequestGuiRefresh();
             }
-            if (_captureActive)
-                DrawNotice("抓取已开启：悬浮描边预览范围，点击后保留加粗选中框。可选插件名、分类、设置名及自定义控件；自定义按钮和开关不会执行原操作。", true);
+        }
 
-            DrawLayerToggle(_plugin.EnableManualTranslation, "显示人工译文（优先使用）", 250f);
-            var autoAdvance = TranslationPanelTheme.Toggle(_plugin.ManualAutoAdvance.Value, "保存后下一项");
-            if (autoAdvance != _plugin.ManualAutoAdvance.Value)
-                _plugin.ManualAutoAdvance.Value = autoAdvance;
-            if (_snapshots.Count > 0)
-                DrawClientFileButtons(_snapshots[_pluginIndex]);
-
+        private static void DrawManualEditor()
+        {
             var items = _editorItems;
             if (items.Count == 0)
+            {
+                DrawNotice("当前插件没有可编辑的文本，请返回定位原文选择其他插件。", false);
                 return;
+            }
             _editorIndex = Mathf.Clamp(_editorIndex, 0, items.Count - 1);
             var item = items[_editorIndex];
             if (!_manualLoaded)
@@ -2008,31 +2718,28 @@ namespace ConfigurationManagerZhCn
             GUILayout.EndHorizontal();
 
             DrawRelatedFields(item, items);
-            GUILayout.Label(item.Context, TranslationPanelTheme.Muted);
-            GUILayout.Label("英文原文");
-            GUILayout.Label(item.Source ?? string.Empty, GUI.skin.textArea, GUILayout.MinHeight(56f), GUILayout.MinWidth(0f));
-            GUILayout.Label("人工译文");
-            _manualValue = GUILayout.TextArea(_manualValue ?? string.Empty, GUILayout.MinHeight(100f), GUILayout.MinWidth(0f));
+            GUILayout.Label(Content(item.Context, item.Decision.Reason), TranslationPanelTheme.Muted);
+            GUILayout.Label("原文", TranslationPanelTheme.Caption);
+            GUILayout.Label(item.Source ?? string.Empty, TranslationPanelTheme.Inset, GUILayout.MinHeight(38f), GUILayout.MinWidth(0f));
+            GUILayout.Label("人工译文 · 本机草稿", TranslationPanelTheme.Caption);
+            _manualValue = GUILayout.TextArea(_manualValue ?? string.Empty, GUILayout.MinHeight(84f), GUILayout.MinWidth(0f));
             var formatted = TranslationSafety.PreserveOuterFormatting(item.Source, _manualValue);
             GUILayout.BeginHorizontal();
-            GUILayout.Label("富文本预览", TranslationPanelTheme.Section);
-            GUILayout.FlexibleSpace();
-            GUILayout.Label(formatted != _manualValue ? "保存时沿用原文格式" : "实时预览 · 不会自动保存",
-                TranslationPanelTheme.Muted, GUILayout.ExpandWidth(false));
+            GUILayout.Label(Content("富文本预览", "实时预览，点击保存后生效。"), TranslationPanelTheme.Section);
+            if (formatted != _manualValue) GUILayout.Label("沿用原格式", TranslationPanelTheme.Caption);
             GUILayout.EndHorizontal();
             GUILayout.BeginVertical(GUI.skin.box);
             _manualPreviewScroll = GUILayout.BeginScrollView(_manualPreviewScroll, false, true,
-                GUILayout.MinHeight(92f), GUILayout.MaxHeight(132f));
+                GUILayout.MinHeight(56f), GUILayout.MaxHeight(132f));
             if (string.IsNullOrWhiteSpace(_manualValue))
-                GUILayout.Label("在上方输入译文后，这里会显示最终富文本效果。", TranslationPanelTheme.Muted,
-                    GUILayout.MinHeight(66f), GUILayout.ExpandWidth(true));
+                GUILayout.Label("等待输入译文", TranslationPanelTheme.Muted,
+                    GUILayout.MinHeight(38f), GUILayout.ExpandWidth(true));
             else
                 GUILayout.Label(PrepareRichTextPreview(formatted), TranslationPanelTheme.RichPreview,
-                    GUILayout.MinHeight(66f), GUILayout.ExpandWidth(true));
+                    GUILayout.MinHeight(38f), GUILayout.ExpandWidth(true));
             GUILayout.EndScrollView();
             GUILayout.EndVertical();
             GUILayout.EndVertical();
-            if (GUILayout.Button("检查原文更新")) _requestedTab = 4;
         }
 
         private static void DrawRelatedFields(TranslationWorkItem current, IList<TranslationWorkItem> items)
@@ -2067,36 +2774,43 @@ namespace ConfigurationManagerZhCn
         private static void DrawAiSettings()
         {
             var provider = TranslationProviderCatalog.GetAiProvider(_plugin.AiProvider.Value);
-            GUILayout.Label("AI 语境精翻", TranslationPanelTheme.Section);
-            GUILayout.Label("适合说明、术语和长文本，可补充用词要求。", TranslationPanelTheme.Muted);
-            DrawLayerToggle(_plugin.EnableAiTranslation, "显示 AI 译文", 180f);
             GUILayout.BeginVertical(GUI.skin.box);
+            GUILayout.Label(Content("平台与模型", "选择你已开通的平台，填写它提供的密钥。首次试译可先用预设模型和默认预算。"), TranslationPanelTheme.Section);
             DrawAiProviderSelector(provider);
-            DrawTextSetting("模型 ID", _plugin.AiModel);
-            if (DrawSecretSetting(provider.ApiKeyRequired ? "API 密钥" : "API 密钥（可选）", ref _aiApiKey, ref _showAiKey))
+            if (DrawSecretSetting(provider.ApiKeyRequired ? "翻译平台 API 密钥" : "翻译平台 API 密钥（可选）", ref _aiApiKey, ref _showAiKey))
                 PersistCurrentCredentials();
-            DrawCredentialPersistenceToggle();
+            DrawTextSetting("模型 ID（可用平台预设）", _plugin.AiModel);
             var endpoint = _plugin.AiEndpoint.Value; var key = _aiApiKey;
             var context = TranslationFoundation.AiModelCatalog.Context(endpoint, key, provider.AnthropicAuthentication);
             var model = DrawModelSelection(AiModels, context, !string.IsNullOrWhiteSpace(endpoint) && (!provider.ApiKeyRequired || !string.IsNullOrWhiteSpace(key)),
                 refresh => TranslationClients.GetModelsAsync(provider, endpoint, key, CancellationToken.None, refresh), _plugin.AiModel.Value, new string[0]);
             if (model != _plugin.AiModel.Value) _plugin.AiModel.Value = model;
+            GUILayout.EndVertical();
+            var drawAdvanced = _aiAdvanced;
+            DrawAdvancedToggle(ref _aiAdvanced);
+            if (!drawAdvanced) return;
+            DrawAiAdvancedSettings(provider);
+        }
+
+        private static void DrawAiAdvancedSettings(TranslationProviderDefinition provider)
+        {
+            GUILayout.BeginVertical(GUI.skin.box);
+            GUILayout.Label("翻译偏好", TranslationPanelTheme.Section);
+            DrawCredentialPersistenceToggle();
             DrawTextSetting("译成", _plugin.TargetLanguage);
-            GUILayout.Label("术语与风格要求（可选）", TranslationPanelTheme.Muted);
-            GUILayout.Label("术语表按本批原文匹配，仅发送相关条目；编辑后下一次任务读取。已有译文不会自动付费重翻。", TranslationPanelTheme.Muted);
+            GUILayout.Label(Content("术语与风格要求（可选）", "术语表按本批原文匹配，仅发送相关条目；编辑后下一次任务读取。已有译文不会自动付费重翻。"), TranslationPanelTheme.Muted);
             if (GUILayout.Button("编辑本地 AI 术语表")) { _captureActive = false; GlossaryEditorWindow.Show(); }
             var prompt = GUILayout.TextArea(_plugin.AiExtraPrompt.Value ?? string.Empty, GUILayout.MinHeight(60f), GUILayout.MinWidth(0f));
             if (prompt != _plugin.AiExtraPrompt.Value) _plugin.AiExtraPrompt.Value = prompt;
             GUILayout.EndVertical();
-            var forceAi = TranslationPanelTheme.Toggle(_forceAi, Content("强制重新翻译", "重新请求相同 API 已完成的文本。若要更新有效译文，还需关闭上方的“跳过已有有效汉化”。"));
-            if (forceAi != _forceAi) { _forceAi = forceAi; _nextBatchCheck = 0f; RequestGuiRefresh(); }
-            GUILayout.Label("本次待处理 " + _pendingAiCount + " / " + _batchItemCount + " 条 · 缓存与相同语境文本自动复用", TranslationPanelTheme.Muted);
-            GUILayout.Label("设置名、说明和选项分别计条；按条数与字符预算分批保存。漏译仅记录失败，不自动花费 token 重翻。", TranslationPanelTheme.Muted);
-            var drawAdvanced = _aiAdvanced;
-            DrawAdvancedToggle(ref _aiAdvanced);
-            if (drawAdvanced)
+            if (!_playerForLayout)
             {
-                GUILayout.BeginVertical(GUI.skin.box);
+                var forceAi = TranslationPanelTheme.Toggle(_forceAi, Content("强制重新翻译", "重新请求相同 API 已完成的文本。若要更新有效译文，还需关闭上方的“跳过已有有效汉化”。"));
+                if (forceAi != _forceAi) { _forceAi = forceAi; _nextBatchCheck = 0f; RequestGuiRefresh(); }
+                GUILayout.Label(Content("待处理 " + _pendingAiCount + " / " + _batchItemCount + " 条", "缓存与相同语境文本自动复用。设置名、说明和选项分别计条；按条数与字符预算分批保存。漏译仅记录失败，不自动花费 token 重翻。"), TranslationPanelTheme.Muted);
+            }
+            GUILayout.BeginVertical(GUI.skin.box);
+                GUILayout.Label("接口与请求预算", TranslationPanelTheme.Section);
                 DrawTextSetting("接口地址", _plugin.AiEndpoint);
                 var drawPrompt = _showBuiltInPrompt;
                 if (GUILayout.Button(_showBuiltInPrompt ? "收起内置提示词" : "查看自动提示词"))
@@ -2105,25 +2819,25 @@ namespace ConfigurationManagerZhCn
                     RequestGuiRefresh();
                 }
                 if (drawPrompt)
-                    GUILayout.Label(TranslationSafety.BuildPrompt(_plugin.TargetLanguage.Value, _plugin.AiExtraPrompt.Value), GUI.skin.textArea);
+                    GUILayout.Label(_playerForLayout ? TranslationSafety.BuildGameTextPrompt(_plugin.TargetLanguage.Value, _plugin.AiExtraPrompt.Value)
+                        : TranslationSafety.BuildPrompt(_plugin.TargetLanguage.Value, _plugin.AiExtraPrompt.Value), GUI.skin.textArea);
                 DrawSliderSetting("每批文本", _plugin.AiBatchSize, 1, 60, " 条");
                 DrawSliderSetting("字符预算", _plugin.AiMaxInputCharacters, 1000, 60000, " 字符");
-                DrawSliderSetting("临时失败重试", _plugin.AiRetryCount, 0, 3, " 次");
-                GUILayout.Label("仅重试 HTTP 429 / 5xx；设为 0 可关闭。超时、断网或格式错误不会自动重发。", TranslationPanelTheme.Muted);
                 DrawSliderSetting("请求超时", _plugin.RequestTimeoutSeconds, 10, 600, " 秒");
                 DrawTextSetting("参数适配器", _plugin.AiAdapter);
                 DrawTextSetting("思考强度", _plugin.AiReasoning);
                 DrawSliderSetting("输出 token 上限", _plugin.AiMaxOutputTokens, 256, 32768, " token");
-                DrawBooleanSetting(_plugin.AiJsonOutput, "结构化 JSON 输出（接口支持时）");
-                DrawSliderSetting("任务 token 预算（0 为默认）", _plugin.AiMaxReportedTokens, 0, 1000000, " token");
+                if (TranslationFoundation.TranslationRequestPolicy.SupportsJsonObject(_plugin.AiEndpoint.Value))
+                    DrawBooleanSetting(_plugin.AiJsonOutput, "结构化 JSON 输出（接口支持时）");
+                else GUILayout.Label(Content("Claude · 自动适配 JSON", "Claude 兼容接口自动省略 json_object，返回内容仍按 JSON 校验。"), TranslationPanelTheme.Caption);
+                DrawSliderSetting("任务 token 预算（0 为默认）", _plugin.AiMaxReportedTokens, 0, 1000000, " token", "按已报告用量停止新请求，不撤回已发出的调用。不报告用量的接口仍受请求上限约束。");
                 DrawSliderSetting("任务请求上限（0 为默认）", _plugin.AiMaxRequests, 0, 1000, " 次");
                 DrawSliderSetting("请求间隔", _plugin.AiRequestDelayMs, 0, 10000, " ms");
-                GUILayout.Label("预算按已报告用量停止新请求，无法撤回正在执行的调用；不报告用量的接口仍受请求上限约束。", TranslationPanelTheme.Muted);
-                GUILayout.EndVertical();
-            }
-            DrawNotice("仅发送所选文本与字段上下文，不包含配置当前值和默认值。", false);
+            GUILayout.EndVertical();
+            if (_playerForLayout) return;
+            GUILayout.Label(Content("发送范围", "仅发送所选文本与字段上下文，不包含配置当前值和默认值。"), TranslationPanelTheme.Caption);
             var missingTitles = BatchSelection.Count(guid => Inventories.TryGetValue(guid, out var inventory) &&
-                inventory.Error == null && !inventory.ValidIds.Contains("plugin-name"));
+                inventory.Error == null && JsoncLocalization.GetPluginWorkItem(guid)?.CanRequest(ai: true) == true && !inventory.ValidIds.Contains("plugin-name"));
             if (missingTitles > 0)
             {
                 var enabled = GUI.enabled;
@@ -2134,25 +2848,14 @@ namespace ConfigurationManagerZhCn
                     StartBatchJob(true, true);
                 GUI.enabled = enabled;
             }
-            if (GUILayout.Button("检查插件更新 / 译文基准")) _requestedTab = 4;
+            if (!_playerForLayout && GUILayout.Button("检查插件更新")) NavigateClient(4);
         }
 
         private static void DrawMachineSettings()
         {
             var provider = TranslationProviderCatalog.GetMachineProvider(_plugin.MachineProvider.Value);
-            var drawWeb = _machineWeb;
-            GUILayout.Label("快速机器翻译", TranslationPanelTheme.Section);
-            var mode = DrawSelectionButtons(_machineWeb ? 1 : 0, new[]
-            {
-                Content("官方接口", "首次填写平台应用信息与密钥，程序自动批量请求；平台可能按量计费。译文会保存到 zh-cn/translations/MT。"),
-                Content("网页翻译", "插件不需要 API 密钥：复制原文并打开网站，再手动贴回译文。网站的登录与使用限制由平台决定；译文仍不落盘。")
-            }, 2, TranslationPanelTheme.Skin.button);
-            if ((mode == 1) != _machineWeb) { _machineWeb = mode == 1; RequestGuiRefresh(); }
-            GUILayout.Label(drawWeb ? "网页回填是临时译文 · 退出游戏即清空 · 不写入 JSONC" :
-                "接口机翻会保存到 zh-cn/translations/MT · 原文变化后自动暂停旧译文", TranslationPanelTheme.Muted);
-            DrawLayerToggle(_plugin.EnableMachineTranslation, "显示机翻译文", 180f);
-            if (drawWeb) { DrawWebTranslation(); return; }
             GUILayout.BeginVertical(GUI.skin.box);
+            GUILayout.Label(Content("平台与凭据", "选择预设可填入接口与语言，需要自行开通平台服务。"), TranslationPanelTheme.Section);
             DrawMachineProviderSelector(provider);
             if (provider.AppIdRequired)
             {
@@ -2163,6 +2866,9 @@ namespace ConfigurationManagerZhCn
             if (DrawSecretSetting(provider.ApiKeyRequired ? "API 密钥" : "API 密钥（可选）", ref _machineApiKey, ref _showMachineKey))
                 PersistCurrentCredentials();
             DrawCredentialPersistenceToggle();
+            GUILayout.EndVertical();
+            GUILayout.BeginVertical(TranslationPanelTheme.Inset);
+            GUILayout.Label("语言与区域", TranslationPanelTheme.Caption);
             DrawTextSetting("源语言", _plugin.MachineSourceLanguage);
             DrawTextSetting("目标语言", _plugin.MachineTargetLanguage);
             if (provider.Name == "Microsoft Translator")
@@ -2178,36 +2884,43 @@ namespace ConfigurationManagerZhCn
                 DrawSliderSetting("请求超时", _plugin.RequestTimeoutSeconds, 10, 600, " 秒");
                 GUILayout.EndVertical();
             }
-            DrawNotice("选择预设会自动填入接口与语言。首次使用需自行开通平台服务；可用性取决于当前网络和账号权限。", false);
-            DrawClearTemporary();
         }
 
         private static void DrawTranslationScope()
         {
             GUILayout.BeginVertical(GUI.skin.box);
-            GUILayout.Label("界面显示", TranslationPanelTheme.Section);
+            GUILayout.Label("显示方式", TranslationPanelTheme.Section);
             var display = DrawSelectionButtons((int)_plugin.DisplayMode.Value,
                 new[] { "中文", "英文", "双语换行" }, 3, TranslationPanelTheme.Skin.button);
             if (display != (int)_plugin.DisplayMode.Value)
                 _plugin.DisplayMode.Value = (LocalizationDisplayMode)display;
-            GUILayout.Space(6f);
-            GUILayout.Label("参与显示的译文", TranslationPanelTheme.Section);
-            DrawBooleanSetting(_plugin.EnableManualTranslation, "人工译文 · 优先使用");
-            DrawBooleanSetting(_plugin.EnableAiTranslation, "AI 译文 · 补充人工未译项");
-            DrawBooleanSetting(_plugin.EnableMachineTranslation, "机翻译文 · 补齐其余内容");
-            GUILayout.Label("可同时启用。关闭显示不删除已有译文。", TranslationPanelTheme.Muted);
             GUILayout.EndVertical();
             GUILayout.BeginVertical(GUI.skin.box);
-            GUILayout.Label("批量翻译范围", TranslationPanelTheme.Section);
-            GUILayout.Label("同时用于 AI 和机翻，人工编辑不受限制。", TranslationPanelTheme.Muted);
+            GUILayout.Label(Content("译文优先级", "人工优先，AI 补充，机翻兜底。关闭显示不删除已有译文。"), TranslationPanelTheme.Section);
+            DrawBooleanSetting(_plugin.EnableManualTranslation, "人工译文");
+            DrawBooleanSetting(_plugin.EnableAiTranslation, "AI 译文");
+            DrawBooleanSetting(_plugin.EnableMachineTranslation, "机器翻译");
+            GUILayout.EndVertical();
+            DrawBatchFieldScope();
+        }
+
+        private static void DrawBatchFieldScope()
+        {
+            GUILayout.BeginVertical(GUI.skin.box);
+            GUILayout.Label(Content("批量翻译字段", "适用于 AI 和机翻，人工抓取不受限制。自定义控件绘制后才能进入批量列表。"), TranslationPanelTheme.Section);
+            GUILayout.BeginHorizontal();
+            GUILayout.BeginVertical(GUILayout.ExpandWidth(true));
             DrawBooleanSetting(_plugin.TranslatePluginNames, "插件名称");
             DrawBooleanSetting(_plugin.TranslateSettingNames, "设置名称");
             DrawBooleanSetting(_plugin.TranslateCategories, "分类");
+            GUILayout.EndVertical();
+            GUILayout.BeginVertical(GUILayout.ExpandWidth(true));
             DrawBooleanSetting(_plugin.TranslateDescriptions, "说明");
             DrawBooleanSetting(_plugin.TranslateEnums, "枚举值");
-            DrawBooleanSetting(_plugin.TranslateCustomControls, "鼠标抓取到的自定义按钮/开关");
+            DrawBooleanSetting(_plugin.TranslateCustomControls, "自定义控件");
             GUILayout.EndVertical();
-            DrawNotice("鼠标抓取不受批量范围限制；它始终可以定位并人工编辑单个字段。自定义控件只有被界面绘制过后才能进入批量列表。", false);
+            GUILayout.EndHorizontal();
+            GUILayout.EndVertical();
         }
 
         private static void DrawAdvancedToggle(ref bool expanded)
@@ -2219,14 +2932,21 @@ namespace ConfigurationManagerZhCn
             }
         }
 
-        private static void DrawWebTranslation()
+        private static TranslationWorkItem CurrentWebMachineItem()
         {
-            var selected = DrawSelectionButtons(_websiteIndex, WebProviders.Select(p => p.Name).ToArray(), 3,
-                TranslationPanelTheme.Skin.button);
-            if (selected != _websiteIndex) { _websiteIndex = selected; RequestGuiRefresh(); }
-            if (_editorItems.Count == 0) return;
+            if (_editorItems.Count == 0) return null;
             _webItemIndex = Mathf.Clamp(_webItemIndex, 0, _editorItems.Count - 1);
-            var item = _editorItems[_webItemIndex];
+            return _editorItems[_webItemIndex];
+        }
+
+        private static void DrawWebMachineSource()
+        {
+            var item = CurrentWebMachineItem();
+            if (item == null)
+            {
+                DrawNotice("当前插件没有可翻译的文本。", false);
+                return;
+            }
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("上一条")) { _webItemIndex = (_webItemIndex - 1 + _editorItems.Count) % _editorItems.Count; RequestGuiRefresh(); }
             GUILayout.Label((_webItemIndex + 1) + " / " + _editorItems.Count);
@@ -2234,33 +2954,53 @@ namespace ConfigurationManagerZhCn
             GUILayout.EndHorizontal();
             GUILayout.Label(item.Context, TranslationPanelTheme.Muted);
             GUILayout.Label(item.Source, GUI.skin.textArea, GUILayout.MinHeight(55f), GUILayout.MinWidth(0f));
-            if (GUILayout.Button(Content("复制原文并打开 " + WebProviders[_websiteIndex].Name,
-                "会将上方原文复制到剪贴板并打开官方网站。请在网页粘贴、翻译，再将结果贴回下方。")))
+        }
+
+        private static void DrawWebMachineCopy()
+        {
+            var item = CurrentWebMachineItem();
+            if (item == null)
+            {
+                DrawNotice("请先选定一条原文。", false);
+                return;
+            }
+            var selected = DrawSelectionButtons(_websiteIndex, WebProviders.Select(p => p.Name).ToArray(), Narrow ? 2 : 3,
+                TranslationPanelTheme.Nav);
+            if (selected != _websiteIndex) { _websiteIndex = selected; RequestGuiRefresh(); }
+            GUILayout.Label(Content(item.Source, "将原文复制到剪贴板，打开所选网站。翻译后把结果贴回工作台。"), GUI.skin.textArea, GUILayout.MinHeight(55f), GUILayout.MinWidth(0f));
+            SetFooterAction("复制并打开网页", () =>
             {
                 GUIUtility.systemCopyBuffer = item.Source;
                 _webPendingItem = item;
                 _webTranslation = string.Empty;
                 Application.OpenURL(WebProviders[_websiteIndex].WebsiteUrl);
-                RequestGuiRefresh();
-            }
-            if (_webPendingItem != null)
+                SetGuideStep(2);
+            }, true);
+        }
+
+        private static void DrawWebMachinePaste()
+        {
+            var item = _webPendingItem;
+            if (item == null)
             {
-                DrawNotice("待回填：" + (_webPendingItem.PluginName ?? _webPendingItem.PluginGuid) + "\n" + _webPendingItem.Context + "\n" + _webPendingItem.Source, false);
-                _webTranslation = GUILayout.TextArea(_webTranslation, GUILayout.MinHeight(80f), GUILayout.MinWidth(0f));
-                GUI.enabled = !_jobRunningForLayout && !string.IsNullOrWhiteSpace(_webTranslation);
-                if (GUILayout.Button("应用本条临时译文", TranslationPanelTheme.Primary))
-                {
-                    RunUiAction(() =>
-                    {
-                        JsoncLocalization.StoreTemporary(_webPendingItem.PluginGuid, new[] { _webPendingItem },
-                            new Dictionary<string, string> { [_webPendingItem.Id] = _webTranslation });
-                        RequestManagerRefresh();
-                        SetStatus("网页译文已临时应用，退出游戏后清空。");
-                    });
-                }
-                GUI.enabled = true;
+                DrawNotice("请先打开翻译网页并复制原文，工作台会记住这次要回填的文本。", false);
+                DrawGuideNext("选择翻译网页", 1);
+                return;
             }
-            DrawClearTemporary();
+            DrawNotice("待回填：" + (item.PluginName ?? item.PluginGuid) + "\n" + item.Context + "\n" + item.Source, false);
+            _webTranslation = GUILayout.TextArea(_webTranslation, GUILayout.MinHeight(80f), GUILayout.MinWidth(0f));
+            SetFooterAction("应用临时译文", () =>
+            {
+                RunUiAction(() =>
+                {
+                    JsoncLocalization.StoreTemporary(item.PluginGuid, new[] { item },
+                        new Dictionary<string, string> { [item.Id] = _webTranslation });
+                    RequestManagerRefresh();
+                    SetStatus("网页译文已临时应用，退出游戏后清空。");
+                    _requestedGuideStep = 3;
+                });
+                RequestGuiRefresh();
+            }, !string.IsNullOrWhiteSpace(_webTranslation));
         }
 
         private static void DrawClearTemporary()
@@ -2277,12 +3017,14 @@ namespace ConfigurationManagerZhCn
 
         private static void DrawChangeReview(LocalizationSnapshot snapshot)
         {
-            GUILayout.Label("插件更新与翻译基准", TranslationPanelTheme.Section);
+            GUILayout.BeginVertical(GUI.skin.box);
+            GUILayout.Label("原文基准", TranslationPanelTheme.Section);
             GUILayout.Label("当前插件版本：" + snapshot.PluginVersion, TranslationPanelTheme.Muted);
             DrawClientFileButtons(snapshot);
+            GUILayout.EndVertical();
             if (!_hasBaseline)
             {
-                DrawNotice("旧译文没有记录翻译时的原文，无法推断历史变化。检查现有译文后，以当前插件文本建立起点；之后的变化会自动提示。", false);
+                GUILayout.Label(Content("尚未建立原文基准", "旧译文没有记录翻译时的原文，无法推断历史变化。检查现有译文后，以当前插件文本建立起点；之后的变化会自动提示。"), TranslationPanelTheme.Caption);
                 GUI.enabled = !_jobRunningForLayout;
                 if (GUILayout.Button("以当前原文建立基准", TranslationPanelTheme.Primary))
                 {
@@ -2303,10 +3045,12 @@ namespace ConfigurationManagerZhCn
             var change = _changes[_changeIndex];
             GUILayout.Label(change.State + " · " + change.Context, TranslationPanelTheme.Section);
             GUILayout.Label("基准版本 " + (change.OldVersion ?? "未记录") + " → 当前 " + snapshot.PluginVersion, TranslationPanelTheme.Muted);
-            GUILayout.Label("基准原文", TranslationPanelTheme.Muted);
+            GUILayout.BeginVertical(GUI.skin.box);
+            GUILayout.Label("之前    /    基准原文", TranslationPanelTheme.Muted);
             GUILayout.Label(change.OldSource ?? "（无）", GUI.skin.textArea, GUILayout.MinWidth(0f));
-            GUILayout.Label("当前原文", TranslationPanelTheme.Muted);
+            GUILayout.Label("现在    /    当前原文", TranslationPanelTheme.Caption);
             GUILayout.Label(change.NewSource ?? "（当前未发现）", GUI.skin.textArea, GUILayout.MinWidth(0f));
+            GUILayout.EndVertical();
             if (change.Current == null)
             {
                 DrawNotice(change.State == "未观测" ? "自定义控件可能尚未绘制，请先展开对应插件，不能据此认定已移除。"
@@ -2330,7 +3074,7 @@ namespace ConfigurationManagerZhCn
                 _reviewValue = JsoncLocalization.GetStoredValue(change.Current, _reviewLayer);
                 _reviewLoadedId = identity;
             }
-            GUILayout.Label("检查或修改译文，然后确认适用于当前原文。", TranslationPanelTheme.Muted);
+            GUILayout.Label(Content("适用性确认", "检查或修改译文，然后确认适用于当前原文。"), TranslationPanelTheme.Caption);
             _reviewValue = GUILayout.TextArea(_reviewValue, GUILayout.MinHeight(90f), GUILayout.MinWidth(0f));
             GUI.enabled = !_jobRunningForLayout && !string.IsNullOrWhiteSpace(_reviewValue);
             if (GUILayout.Button("保存并确认此译文", TranslationPanelTheme.Primary))
@@ -2346,27 +3090,29 @@ namespace ConfigurationManagerZhCn
                 RequestGuiRefresh();
             }
             GUI.enabled = true;
-            if (GUILayout.Button("转到 API 翻译新增 / 变化项")) _requestedTab = 1;
+            if (GUILayout.Button("AI 翻译新增与变化项")) _requestedTab = 1;
         }
 
         private static void DrawClientFileButtons(LocalizationSnapshot snapshot)
         {
-            GUILayout.BeginHorizontal();
-            var legacyPath = JsoncLocalization.GetLegacyTranslationPath(snapshot.Guid);
-            if (File.Exists(legacyPath) && GUILayout.Button(Content("打开旧版", "在资源管理器中定位：" + legacyPath)))
-                RunUiAction(() => FileLocationOpener.Open(legacyPath));
-            foreach (var fileLayer in new[] { TranslationLayer.Manual, TranslationLayer.AI, TranslationLayer.Machine })
+            var columns = Narrow ? 2 : 3;
+            var count = 0;
+            void FileButton(string label, string path)
             {
-                var path = JsoncLocalization.GetTranslationPath(snapshot.Guid, fileLayer);
-                if (!File.Exists(path)) continue;
-                var label = fileLayer == TranslationLayer.Manual ? "打开人工" : fileLayer == TranslationLayer.AI ? "打开 API" : "打开 MT";
-                if (GUILayout.Button(Content(label, "在资源管理器中定位：" + path)))
-                    RunUiAction(() => FileLocationOpener.Open(path));
+                if (count % columns == 0) GUILayout.BeginHorizontal();
+                if (NavButton(label, "在资源管理器中定位：" + path, false)) RunUiAction(() => FileLocationOpener.Open(path));
+                if (++count % columns == 0) GUILayout.EndHorizontal();
+            }
+            var legacyPath = JsoncLocalization.GetLegacyTranslationPath(snapshot.Guid);
+            if (File.Exists(legacyPath)) FileButton("旧版译文", legacyPath);
+            foreach (var layer in new[] { TranslationLayer.Manual, TranslationLayer.AI, TranslationLayer.Machine })
+            {
+                var path = JsoncLocalization.GetTranslationPath(snapshot.Guid, layer);
+                if (File.Exists(path)) FileButton(layer == TranslationLayer.Manual ? "人工译文" : layer == TranslationLayer.AI ? "AI 译文" : "机翻译文", path);
             }
             var history = JsoncLocalization.GetHistoryFolder(snapshot.Guid);
-            if (Directory.Exists(history) && GUILayout.Button(Content("打开历史", "打开自动备份目录：" + history)))
-                RunUiAction(() => FileLocationOpener.Open(history));
-            GUILayout.EndHorizontal();
+            if (Directory.Exists(history)) FileButton("历史备份", history);
+            if (count % columns != 0) GUILayout.EndHorizontal();
         }
 
         private static void RunUiAction(Action action)
@@ -2375,18 +3121,27 @@ namespace ConfigurationManagerZhCn
             catch (Exception ex) { SetStatus("操作失败：" + ex.Message); }
         }
 
-        private static void DrawTooltip()
+        internal static void DrawDialogHeading(string title, string help = "")
         {
-            var tooltip = GUI.tooltip;
+            GUILayout.BeginHorizontal(TranslationPanelTheme.Toolbar);
+            GUILayout.Label(Content(title, help), TranslationPanelTheme.Section, GUILayout.MinWidth(0f));
+            GUILayout.EndHorizontal();
+        }
+
+        private static void DrawTooltip() => DrawTooltip(_drawerRect);
+
+        internal static void DrawTooltip(Rect window)
+        {
+            var tooltip = WorkbenchGui.GetTooltip();
             if (string.IsNullOrWhiteSpace(tooltip) || Event.current.type != EventType.Repaint) return;
-            var width = Mathf.Min(340f, _drawerRect.width - 28f);
+            var width = Mathf.Max(1f, Mathf.Min(340f, window.width - 28f));
             var content = Content(tooltip);
             var height = TranslationPanelTheme.Notice.CalcHeight(content, width);
             var pointer = Event.current.mousePosition;
-            var x = Mathf.Clamp(pointer.x, 10f, _drawerRect.width - width - 10f);
-            var y = pointer.y + 24f + height < _drawerRect.height ? pointer.y + 24f : Mathf.Max(8f, pointer.y - height - 8f);
+            var x = Mathf.Clamp(pointer.x, 10f, window.width - width - 10f);
+            var y = pointer.y + 24f + height < window.height ? pointer.y + 24f : Mathf.Max(8f, pointer.y - height - 8f);
             GUI.Label(new Rect(x, y, width, height), content, TranslationPanelTheme.Notice);
-            GUI.tooltip = string.Empty;
+            WorkbenchGui.ClearTooltip();
         }
 
         private static string CurrentAiProfile()
@@ -2403,71 +3158,32 @@ namespace ConfigurationManagerZhCn
             RequestDelayMs = _plugin.AiRequestDelayMs.Value
         };
 
-        private static void DrawSliderSetting(string label, BepInEx.Configuration.ConfigEntry<int> entry, int min, int max, string unit)
+        private static void DrawSliderSetting(string label, BepInEx.Configuration.ConfigEntry<int> entry, int min, int max, string unit, string help = null)
         {
-            GUILayout.Label(Content(label + "  " + entry.Value + unit, entry.Description.Description), TranslationPanelTheme.Muted);
+            GUILayout.Label(Content(label + "  " + entry.Value + unit, help ?? entry.Description.Description), TranslationPanelTheme.Muted);
             var value = Mathf.RoundToInt(GUILayout.HorizontalSlider(entry.Value, min, max));
             if (value != entry.Value) entry.Value = value;
         }
 
         private static void DrawPrimaryAction()
         {
-            if (_selectedTab >= 3 || _snapshots.Count == 0 || (_selectedTab == 2 && _machineWeb)) return;
+            if (_selectedTab == 1) { DrawClientApiAction(); return; }
+            if (_selectedTab != 0 || _guideStep != 1 || _editorItems.Count == 0 || _snapshots.Count == 0) return;
             GUILayout.Space(6f);
-            if (_selectedTab == 0)
-            {
-                var items = _editorItems;
-                if (items.Count == 0) return;
-                var item = items[Mathf.Clamp(_editorIndex, 0, items.Count - 1)];
-                GUILayout.BeginHorizontal();
-                GUI.enabled = !_jobRunningForLayout && !string.IsNullOrWhiteSpace(_manualValue);
-                if (GUILayout.Button(_plugin.ManualAutoAdvance.Value ? "保存并下一项" : "保存译文", TranslationPanelTheme.Primary))
-                {
-                    SaveManual(item, items);
-                    RequestGuiRefresh();
-                }
-                GUI.enabled = !_jobRunningForLayout;
-                if (GUILayout.Button(Content("清除覆盖", "仅清除工作台人工译文，保留旧 JSONC 译文"), GUILayout.Width(86f)))
-                {
-                    _manualValue = string.Empty;
-                    SaveManual(item, items);
-                }
-                GUI.enabled = true;
-                GUILayout.EndHorizontal();
-                return;
-            }
-            var count = _batchPlan.TotalItems;
+            var items = _editorItems;
+            var item = items[Mathf.Clamp(_editorIndex, 0, items.Count - 1)];
             GUILayout.BeginHorizontal();
-            GUILayout.Label("已选 " + _batchPlan.SelectedPlugins + " 个插件 · 待翻 " + count + " 条", TranslationPanelTheme.Muted);
-            if (GUILayout.Button("修改范围", GUILayout.Width(82f))) _requestedTab = 3;
-            GUILayout.EndHorizontal();
-            var ai = _selectedTab == 1;
-            var provider = TranslationProviderCatalog.GetAiProvider(_plugin.AiProvider.Value);
-            var machine = TranslationProviderCatalog.GetMachineProvider(_plugin.MachineProvider.Value);
-            var missingKey = ai ? provider.ApiKeyRequired && string.IsNullOrWhiteSpace(_aiApiKey)
-                : machine.ApiKeyRequired && string.IsNullOrWhiteSpace(_machineApiKey);
-            var endpoint = ai ? _plugin.AiEndpoint.Value : _plugin.MachineEndpoint.Value;
-            Uri uri;
-            var validEndpoint = Uri.TryCreate(endpoint, UriKind.Absolute, out uri) &&
-                (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
-            var hint = _batchPlan.SelectedPlugins == 0 ? "请展开插件列表，勾选需要翻译的插件。" :
-                _batchPlan.Errors.Count > 0 ? "选中插件的 JSONC 异常，请修复或取消勾选。" :
-                count == 0 ? "没有待翻文本：检查翻译范围或已有译文保护。" : missingKey ? "填写 API 密钥后即可开始。" :
-                !ai && machine.AppIdRequired && string.IsNullOrWhiteSpace(_machineAppId) ? "请填写平台应用 ID。" :
-                !validEndpoint ? "请在高级设置中填写完整 HTTP / HTTPS 接口地址。" :
-                ai && string.IsNullOrWhiteSpace(_plugin.AiModel.Value) ? "请填写模型 ID。" : null;
-            GUILayout.Label(ai && _plugin.AiStopped.Value ? "API 翻译已暂停。" : hint ?? "准备就绪", TranslationPanelTheme.Muted, GUILayout.Height(34f));
-            var enabled = ai ? _plugin.EnableAiTranslation.Value : _plugin.EnableMachineTranslation.Value;
-            GUILayout.Label(enabled ? ai ? "AI 译文将保存到 zh-cn/API。" : "机翻译文将保存到 zh-cn/translations/MT。"
-                : "此译文层已关闭显示；完成后可勾选显示。", TranslationPanelTheme.Muted);
-            GUILayout.BeginHorizontal();
-            if (ai) DrawPaidStopButton();
-            GUI.enabled = !_jobRunningForLayout && hint == null && (!ai || !_plugin.AiStopped.Value);
-            if (GUILayout.Button(Content(_jobRunningForLayout ? "翻译进行中…" : ai ? "开始 API 精翻" : "开始机器翻译",
-                "只处理当前所选插件、字段范围以及缺少有效中文的条目；完成内容会立即写入对应 JSONC。"), TranslationPanelTheme.Primary, GUILayout.ExpandWidth(true)))
+            GUI.enabled = !_jobRunningForLayout && !string.IsNullOrWhiteSpace(_manualValue);
+            if (GUILayout.Button(_plugin.ManualAutoAdvance.Value ? "保存并下一项" : "保存译文", TranslationPanelTheme.Primary))
             {
-                StartBatchJob(ai);
+                SaveManual(item, items);
                 RequestGuiRefresh();
+            }
+            GUI.enabled = !_jobRunningForLayout;
+            if (GUILayout.Button(Content("清除覆盖", "仅清除工作台人工译文，保留旧 JSONC 译文"), GUILayout.Width(86f)))
+            {
+                _manualValue = string.Empty;
+                SaveManual(item, items);
             }
             GUI.enabled = true;
             GUILayout.EndHorizontal();
@@ -2530,7 +3246,7 @@ namespace ConfigurationManagerZhCn
             GUILayout.EndHorizontal();
             if (drawExpanded)
             {
-                var selected = DrawSelectionButtons(-1, providers.Select(p => p.Name).ToArray(), 2,
+                var selected = DrawSelectionButtons(-1, providers.Select(p => p.Name).ToArray(), Narrow ? 1 : 2,
                     TranslationPanelTheme.PluginButton);
                 if (selected >= 0) SelectMachineProvider(providers[selected]);
             }
@@ -2543,12 +3259,12 @@ namespace ConfigurationManagerZhCn
             GUILayout.BeginHorizontal();
             if (GUILayout.Button(Content(current.Name + " ▾", "选择 API 服务商，自动填入接口与模型预设；模型可自行修改"), TranslationPanelTheme.PluginButton, GUILayout.MinHeight(32f)))
             { _chooseAiProvider = !_chooseAiProvider; RequestGuiRefresh(); }
-            if (GUILayout.Button(Content("官方文档", current.Name == "自定义兼容接口" ? "查看兼容协议；具体模型和地址请查询你所用服务的文档" : "查看此服务商的官方接入说明"), GUILayout.Width(78f)))
+            if (GUILayout.Button(Content("密钥说明", current.Name == "自定义兼容接口" ? "查看兼容协议，密钥和模型由你使用的服务提供" : "查看此服务商的官方接入说明"), GUILayout.Width(78f)))
                 Application.OpenURL(current.DocumentationUrl);
             GUILayout.EndHorizontal();
             if (drawExpanded)
             {
-                var selected = DrawSelectionButtons(-1, providers.Select(p => p.Name).ToArray(), 2,
+                var selected = DrawSelectionButtons(-1, providers.Select(p => p.Name).ToArray(), Narrow ? 1 : 2,
                     TranslationPanelTheme.PluginButton);
                 if (selected >= 0) SelectAiProvider(providers[selected]);
             }
@@ -2581,7 +3297,7 @@ namespace ConfigurationManagerZhCn
             if (selection.VisibleTotal > 20) GUILayout.Label("显示前 20 项，共 " + selection.VisibleTotal + " 项；输入关键词筛选。", TranslationPanelTheme.Muted);
             if (visible.Length > 0)
             {
-                var selected = DrawSelectionButtons(Array.IndexOf(visible, model), visible, 2, GUI.skin.button);
+                var selected = DrawSelectionButtons(Array.IndexOf(visible, model), visible, Narrow ? 1 : 2, TranslationPanelTheme.PluginButton);
                 if (selected >= 0) model = visible[selected];
             }
             return model;
@@ -2644,13 +3360,13 @@ namespace ConfigurationManagerZhCn
             foreach (var pair in source) target[pair.Key] = pair.Value;
         }
 
-        private static void StartBatchJob(bool ai, bool titleOnly = false)
+        private static void StartBatchJob(bool ai, bool titleOnly = false, int sampleSize = 0)
         {
             if (IsJobRunning()) return;
             if (ai && !CanStartApi()) return;
             var plan = !titleOnly ? CreateBatchPlan(ai) : TranslationBatchPlan.Create(_snapshots,
                 BatchSelection, new TranslationScope { PluginNames = true },
-                true, CurrentAiProfile(), false, true);
+                true, CurrentAiProfile(), false, true, chinese: TranslationSafety.IsChineseTarget(_plugin.TargetLanguage.Value));
             if (plan.Errors.Count > 0)
             {
                 var failure = string.Join("\n", plan.Errors.ToArray());
@@ -2661,6 +3377,7 @@ namespace ConfigurationManagerZhCn
                 return;
             }
             if (plan.TotalItems == 0) { SetStatus("没有待翻文本，请检查勾选插件、翻译范围和已有译文保护。"); return; }
+            if (sampleSize > 0) plan.LimitItems(sampleSize);
             // Freeze settings and credentials before the first await; editing the UI only affects the next job.
             var profile = CurrentAiProfile();
             var endpoint = ai ? _plugin.AiEndpoint.Value : _plugin.MachineEndpoint.Value;
@@ -2674,9 +3391,11 @@ namespace ConfigurationManagerZhCn
                 ["model"] = ai ? _plugin.AiModel.Value : string.Empty,
                 ["batchSize"] = ai ? _plugin.AiBatchSize.Value : _plugin.MachineBatchSize.Value,
                 ["maxInputCharacters"] = ai ? _plugin.AiMaxInputCharacters.Value : 0,
-                ["retryCount"] = ai ? _plugin.AiRetryCount.Value : 0,
+                ["retryCount"] = 0,
                 ["timeoutSeconds"] = timeout
             });
+            var checkpointSize = ai ? Math.Max(1, Math.Min(60, _plugin.AiBatchSize.Value)) :
+                Math.Max(1, Math.Min(50, _plugin.MachineBatchSize.Value));
             Func<TranslationBatchTarget, Action<int, int>, CancellationToken, Task<TranslationResult>> translate;
             Func<IList<TranslationWorkItem>, CancellationToken, Task<TranslationResult>> translateTitles = null;
             if (ai)
@@ -2688,7 +3407,7 @@ namespace ConfigurationManagerZhCn
                 diagnostics.Write("input", new JObject { ["prompt"] = TranslationSafety.BuildPrompt(language, prompt) });
                 var size = _plugin.AiBatchSize.Value;
                 var characterLimit = _plugin.AiMaxInputCharacters.Value;
-                var retries = _plugin.AiRetryCount.Value;
+                const int retries = 0;
                 var executionOptions = CurrentAiOptions();
                 if (_forceAi) TranslationClients.ClearAiRequestCache();
                 Action<TranslationActivity> activity = update => { diagnostics.Observe(update); ShowTranslationActivity(update); };
@@ -2706,6 +3425,8 @@ namespace ConfigurationManagerZhCn
                 var source = _plugin.MachineSourceLanguage.Value;
                 var language = _plugin.MachineTargetLanguage.Value;
                 var size = _plugin.MachineBatchSize.Value;
+                if (provider.Name == "百度翻译" || provider.Name == "有道翻译" || provider.Name == "LibreTranslate")
+                    checkpointSize = 1;
                 translate = (target, progress, token) =>
                 {
                     var activity = new TranslationActivity { Items = target.Items, Phase = "等待机翻接口返回" };
@@ -2716,9 +3437,15 @@ namespace ConfigurationManagerZhCn
                 };
             }
             BeginJob("开始批量翻译 · " + plan.Targets.Count + " 个插件", plan.TotalItems, paid: ai, localDeadline: ai);
+            if (ai)
+            {
+                _apiTrialItems = sampleSize > 0 ? plan.Targets.SelectMany(target => target.Items).ToArray() : new TranslationWorkItem[0];
+                _requestedApiGuideStep = 3;
+            }
+            else _requestedGuideStep = 3;
             _activeDiagnostics = diagnostics;
             _job = RunBatchAsync(plan, ai ? TranslationLayer.AI : TranslationLayer.Machine, profile, translate,
-                _cancellation.Token, ai ? Math.Max(1, Math.Min(60, _plugin.AiBatchSize.Value)) : Math.Max(1, Math.Min(50, _plugin.MachineBatchSize.Value)), diagnostics,
+                _cancellation.Token, checkpointSize, diagnostics,
                 ai ? TranslationClients.AiInputBudget(_plugin.AiMaxInputCharacters.Value, _plugin.TargetLanguage.Value, _plugin.AiExtraPrompt.Value) : 0,
                 translateTitles);
         }
@@ -2750,7 +3477,7 @@ namespace ConfigurationManagerZhCn
                     {
                         token.ThrowIfCancellationRequested();
                         if (_shutdown || lifecycle != _lifecycleGeneration) throw new OperationCanceledException(token);
-                        JsoncLocalization.SaveLayer(target.Guid, layer, target.Items, translated.Values, profile);
+                        JsoncLocalization.SaveLayer(target.Guid, layer, target.Items, translated.Values, profile, plan.Chinese);
                         _refreshRequested = true;
                     }
                 }, (name, done, total) =>
@@ -2831,11 +3558,13 @@ namespace ConfigurationManagerZhCn
                 completed = _progressCompleted;
                 total = _progressTotal;
             }
-            GUILayout.BeginVertical(GUI.skin.box);
             GUILayout.BeginHorizontal();
             // Never pass the full error as a tooltip: the tooltip itself can cover the drawer.
-            GUILayout.Label(JobStatusSummary(status), TranslationPanelTheme.Muted, GUILayout.Height(34f));
-            if (_jobRunningForLayout && GUILayout.Button("取消", GUILayout.Width(52f)))
+            GUILayout.Label(JobStatusSummary(status), TranslationPanelTheme.SingleLine, GUILayout.MinWidth(0f));
+            if (_jobRunningForLayout ? _paidForLayout : OnApiPage) DrawPaidStopButton();
+            if (GUILayout.Button(Content(_statusDetailsForLayout ? "收起" : "详情", "任务进度与错误日志"), TranslationPanelTheme.Nav, GUILayout.Width(50f)))
+                _showStatusDetails = !_statusDetailsForLayout;
+            if (_jobRunningForLayout && GUILayout.Button("取消", TranslationPanelTheme.Nav, GUILayout.Width(52f)))
             {
                 if (_serverJobActive)
                 {
@@ -2847,21 +3576,16 @@ namespace ConfigurationManagerZhCn
             GUILayout.EndHorizontal();
             var fraction = total > 0 ? Mathf.Clamp01((float)completed / total) : 0f;
             if (_jobRunningForLayout)
-                GUILayout.Label(completed + " / " + total + " 条 · " + (fraction * 100f).ToString("F0") + "%", TranslationPanelTheme.Muted, GUILayout.Height(18f));
-            _showStatusDetails = TranslationPanelTheme.Toggle(_showStatusDetails, "展开任务详情 / 错误日志");
-            if (!_statusDetailsForLayout) { GUILayout.EndVertical(); return; }
-            _statusScroll = GUILayout.BeginScrollView(_statusScroll, GUILayout.Height(Mathf.Min(120f, _drawerRect.height * 0.2f)));
+            {
+                DrawMeter(fraction);
+                GUILayout.Label(total > 0 ? completed + " / " + total + " 条    ·    " +
+                    (fraction * 100f).ToString("F0") + "%" : "正在处理请求…", TranslationPanelTheme.Caption);
+            }
+            if (!_statusDetailsForLayout) return;
+            _statusScroll = GUILayout.BeginScrollView(_statusScroll, GUILayout.Height(Mathf.Clamp(_drawerRect.height - 500f, 64f, 120f)));
             GUILayout.Label(JobStatusDetails(status), TranslationPanelTheme.Muted);
             if (_jobRunningForLayout)
             {
-                var rect = GUILayoutUtility.GetRect(10f, 7f, GUILayout.ExpandWidth(true));
-                GUI.Box(rect, string.Empty);
-                var fill = new Rect(rect.x + 1f, rect.y + 1f, Mathf.Max(0f, (rect.width - 2f) * fraction), rect.height - 2f);
-                var oldColor = GUI.color;
-                GUI.color = new Color(0.35f, 0.72f, 0.95f, 1f);
-                GUI.DrawTexture(fill, Texture2D.whiteTexture);
-                GUI.color = oldColor;
-                GUILayout.Label(completed + " / " + total + " 条", TranslationPanelTheme.Muted);
                 string detail;
                 lock (JobSync) detail = _progressDetail;
                 GUILayout.Label("已处理 " + (fraction * 100f).ToString("F0") + "% · 用时 " +
@@ -2888,7 +3612,6 @@ namespace ConfigurationManagerZhCn
                 if (GUILayout.Button("定位本次翻译总览")) RunUiAction(() => FileLocationOpener.Open(diagnostics.ReportPath));
             }
             GUILayout.EndScrollView();
-            GUILayout.EndVertical();
         }
 
         internal static string JobStatusSummary(string status)
@@ -2909,6 +3632,9 @@ namespace ConfigurationManagerZhCn
         {
             _pendingApiTab = null;
             _apiTabAccepted = false;
+            _requestedApiGuideStep = 0;
+            _showTrialSource = false;
+            _apiTrialItems = Array.Empty<TranslationWorkItem>();
         }
 
         private static bool CanStartApi()
@@ -2918,10 +3644,14 @@ namespace ConfigurationManagerZhCn
             return true;
         }
 
+        private static Vector2 _noticeScroll;
         private static void DrawPaidNotice(int id)
         {
-            GUILayout.Label("API 自费与免责声明", TranslationPanelTheme.Title);
-            GUILayout.Label("API 使用你提供的第三方账户与密钥，费用由你承担，以服务商账单为准。预计 Token 用量仅供参考。已送达的请求即使取消、超时或未获得可用译文，也可能计费。请仅提交你有权发送的内容。依法应由你或服务商承担的费用、损失及法律责任，作者不承担。依法不得免除的责任仍由责任方承担。", TranslationPanelTheme.Notice);
+            DrawDialogHeading("API 自费与免责声明");
+            _noticeScroll = GUILayout.BeginScrollView(_noticeScroll, GUILayout.ExpandHeight(true));
+            GUILayout.Label(ApiUseNotice.Text, TranslationPanelTheme.Notice, GUILayout.MinWidth(0f));
+            GUILayout.EndScrollView();
+            GUILayout.BeginVertical(TranslationPanelTheme.Toolbar);
             var seconds = Mathf.Max(0, Mathf.CeilToInt(_paidNoticeUntil - Time.realtimeSinceStartup));
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("取消", TranslationPanelTheme.SecondaryAction)) { ResetApiTab(); RequestGuiRefresh(); }
@@ -2931,18 +3661,22 @@ namespace ConfigurationManagerZhCn
                 _requestedTab = _pendingApiTab.Value;
                 _pendingApiTab = null;
                 _apiTabAccepted = true;
+                if (!_apiNotice.Remember()) SetStatus("已同意。本机未能保存记录，重启后需要再次确认。");
                 RequestGuiRefresh();
             }
             GUI.enabled = true;
             GUILayout.EndHorizontal();
             if (GUILayout.Button("紧急停止 API", TranslationPanelTheme.DangerAction)) TogglePaidStop();
+            GUILayout.EndVertical();
         }
 
         private static void DrawPaidStopButton()
         {
             var canResume = _plugin.AiStopped.Value && !(_paidJob && IsJobRunning());
-            var style = canResume ? TranslationPanelTheme.SecondaryAction : TranslationPanelTheme.DangerAction;
-            if (GUILayout.Button(canResume ? "恢复 API" : "紧急停止 API", style, GUILayout.ExpandWidth(false))) TogglePaidStop();
+            var emergency = _jobRunningForLayout && _paidForLayout;
+            var label = canResume ? "恢复 API" : emergency ? "紧急停止 API" : "暂停 API";
+            if (GUILayout.Button(Content(label, canResume ? "允许发起新的 API 请求" : "停止后续 API 请求，已发送的请求仍可能计费"),
+                emergency ? TranslationPanelTheme.DangerAction : TranslationPanelTheme.Nav, GUILayout.ExpandWidth(false))) TogglePaidStop();
         }
 
         private static void TogglePaidStop()
@@ -2985,6 +3719,8 @@ namespace ConfigurationManagerZhCn
         {
             try
             {
+                if (_manualDraftItem != null && !_manualDraftItem.SameRevision(item))
+                    throw new InvalidOperationException("原文或语境已变化，请保留草稿并重新核对。");
                 var formatted = TranslationSafety.PreserveOuterFormatting(item.Source, _manualValue);
                 JsoncLocalization.SaveLayer(item.PluginGuid, TranslationLayer.Manual, new[] { item },
                     new Dictionary<string, string> { [item.Id] = formatted });
@@ -3073,9 +3809,7 @@ namespace ConfigurationManagerZhCn
             if (!_refreshRequested || _manager == null)
                 return;
             _refreshRequested = false;
-#if !IL2CPP
             if (BetterBepInExCompatibility.TryRefresh()) return;
-#endif
             var build = _manager.GetType().GetMethod("BuildSettingList", BindingFlags.Instance | BindingFlags.Public);
             if (build != null)
                 build.Invoke(_manager, null);
@@ -3111,12 +3845,10 @@ namespace ConfigurationManagerZhCn
             _currentPluginGuid = ReadPluginGuid(pluginData);
         }
 
-#if !IL2CPP
         internal static void BeginBetterMenuPlugin(string guid)
         {
             _currentPluginGuid = guid;
         }
-#endif
 
         internal static void EndPlugin()
         {
@@ -3162,6 +3894,8 @@ namespace ConfigurationManagerZhCn
                 return originalText;
             return JsoncLocalization.GetCustomControlDisplay(_currentSetting, originalText);
         }
+
+        internal static SettingEntryBase CurrentSetting => _currentSetting;
 
         internal static string LocalizeSettingChoice(object value)
         {
@@ -3226,14 +3960,12 @@ namespace ConfigurationManagerZhCn
             if (WasLeftClicked(rect)) SelectCapturedItem(item, "已抓取配置项；可切换名称、分类和说明。");
         }
 
-#if !IL2CPP
         internal static void CaptureBetterMenuCategory(SettingEntryBase setting, Rect rect)
         {
             var item = JsoncLocalization.GetSettingWorkItem(setting, "Category");
             DrawCaptureHighlight(item, rect);
             if (WasLeftClicked(rect)) SelectCapturedItem(item, "已抓取配置分类。");
         }
-#endif
 
         private static void DrawCaptureHighlight(TranslationWorkItem item, Rect rect)
         {

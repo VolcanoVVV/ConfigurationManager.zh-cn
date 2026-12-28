@@ -12,6 +12,8 @@ namespace ConfigurationManagerZhCn
     {
         internal string Id;
         internal string Domain;
+        internal bool ManualOnly, AiOnly;
+        internal string Field;
         internal string Origin;
         internal string SourceGroup;
         internal string SourceGroupName;
@@ -42,11 +44,31 @@ namespace ConfigurationManagerZhCn
     {
         internal string Revision;
         internal string GeneratedAt;
+        internal SourceIndexStatus SourceIndex;
         internal bool RestartRequired;
+        internal int ProtectedCount, LocalCount, ManualCount;
         internal readonly List<ServerWorkbenchEntry> Entries = new List<ServerWorkbenchEntry>();
         internal readonly List<ServerWorkbenchFile> Files = new List<ServerWorkbenchFile>();
         internal readonly List<ServerWorkbenchSourceGroup> SourceGroups = new List<ServerWorkbenchSourceGroup>();
         internal readonly Dictionary<string, int> EntryCountsBySource = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        private readonly Dictionary<string, int> _manualCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        internal void CountManual(string group)
+        {
+            _manualCounts.TryGetValue(group, out var previous);
+            _manualCounts[group] = previous + 1;
+            ManualCount++;
+        }
+        private readonly Dictionary<string, int> _aiOnly = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        internal void CountAiOnly(string group)
+        {
+            _aiOnly.TryGetValue(group, out var count);
+            _aiOnly[group] = count + 1;
+        }
+        internal int CountAutomatic(IEnumerable<string> groups, bool ai = true) =>
+            groups.Sum(group => (EntryCountsBySource.TryGetValue(group, out var size) ? size : 0) -
+                (_manualCounts.TryGetValue(group, out var reserved) ? reserved : 0) -
+                (!ai && _aiOnly.TryGetValue(group, out var mixed) ? mixed : 0));
 
         internal int CountEntries(IEnumerable<string> sourceGroups)
         {
@@ -78,6 +100,12 @@ namespace ConfigurationManagerZhCn
         internal string Revision;
     }
 
+    internal sealed class ServerContributionPage
+    {
+        internal int Page = 1, Pages = 1, Total;
+        internal readonly List<ServerContributionEntry> Entries = new List<ServerContributionEntry>();
+    }
+
     internal sealed class ServerContributionEntry
     {
         internal string SubmissionId, Mode, Id, Source, Translation, Player, SubmittedAt;
@@ -94,7 +122,7 @@ namespace ConfigurationManagerZhCn
 
     internal sealed class ServerReviewEntry
     {
-        internal string Mode, Id, Domain, Source, PreviousSource, SourceGroup, Translation, SavedAt;
+        internal string Mode, Id, Domain, Source, PreviousSource, SourceGroup, Translation, SavedAt, CatalogRevision;
         internal bool Stale;
     }
 
@@ -108,6 +136,7 @@ namespace ConfigurationManagerZhCn
     internal sealed class ServerWorkbenchException : InvalidOperationException
     {
         internal bool Unauthorized { get; private set; }
+        internal SourceIndexStatus IndexUnavailable { get; set; }
         internal bool JobMissing { get; private set; }
 
         internal ServerWorkbenchException(string message, bool unauthorized, bool jobMissing = false) : base(message)
@@ -150,7 +179,9 @@ namespace ConfigurationManagerZhCn
                     if (_adminKey == key) return;
                     _adminKey = key;
                     _adminKeyRevision++;
-                    if (_isAdmin) _snapshot = null;
+                    ResetIndex();
+                    _snapshot = null;
+                    _error = null;
                     _isAdmin = false;
                     _verifiedKey = null;
                 }
@@ -188,18 +219,22 @@ namespace ConfigurationManagerZhCn
             internal readonly int Generation = ServerTranslationFeature.Generation;
             private readonly string Connection = ServerTranslationFeature.ConnectionIdentity;
             internal readonly int ResetVersion = _resetVersion;
+            internal int KeyRevision = _adminKeyRevision;
             internal readonly CancellationTokenSource Cancellation;
-            internal Operation(CancellationToken token)
+            private readonly Operation _parent;
+            internal Operation(CancellationToken token, Operation parent = null)
             {
-                Cancellation = CancellationTokenSource.CreateLinkedTokenSource(token, _sessionCancellation.Token);
+                _parent = parent;
+                Cancellation = CancellationTokenSource.CreateLinkedTokenSource(token,
+                    parent == null ? _sessionCancellation.Token : parent.Cancellation.Token);
             }
-            internal bool IsCurrent => !Cancellation.IsCancellationRequested && ResetVersion == _resetVersion &&
+            internal bool IsCurrent => !Cancellation.IsCancellationRequested && ResetVersion == _resetVersion && KeyRevision == _adminKeyRevision &&
                 Connection == ServerTranslationFeature.ConnectionIdentity && ServerTranslationFeature.IsCurrentConnection(Generation);
             internal void Check()
             {
                 if (!IsCurrent) throw new OperationCanceledException("服务端操作已取消或连接已切换，已忽略迟到结果。", Cancellation.Token);
             }
-            public void Dispose() { ActiveOperation.Value = null; Cancellation.Dispose(); }
+            public void Dispose() { ActiveOperation.Value = _parent; Cancellation.Dispose(); }
         }
 
         private sealed class NestedOperation : IDisposable { public void Dispose() { } }
@@ -212,6 +247,21 @@ namespace ConfigurationManagerZhCn
                 ActiveOperation.Value = operation;
                 try { operation.Check(); return operation; }
                 catch { operation.Dispose(); throw; }
+            }
+        }
+
+        // Only the read is cancelled on close. Its caller may already hold a successful write receipt.
+        private static CancellationTokenSource _panelReads;
+        private static IDisposable BeginCatalogRead()
+        {
+            lock (Sync)
+            {
+                CheckOperation();
+                if (_panelReads == null) _panelReads = new CancellationTokenSource();
+                var read = new Operation(_panelReads.Token, ActiveOperation.Value);
+                ActiveOperation.Value = read;
+                try { read.Check(); return read; }
+                catch { read.Dispose(); throw; }
             }
         }
 
@@ -241,17 +291,29 @@ namespace ConfigurationManagerZhCn
             }
         }
         private static ServerWorkbenchSnapshot _snapshot;
-        private static bool _refreshing;
+        private static Operation _refresh;
         private static string _error;
         private static string _verifiedKey;
         private static bool _isAdmin;
         private static DateTime _nextPullUtc;
         internal static string AdminValidationState { get { lock (Sync) return string.IsNullOrWhiteSpace(AdminKey) ? "empty" : _verifiedKey != AdminKey ? "unverified" : _isAdmin ? "verified" : "rejected"; } }
         internal static bool IsAdmin { get { lock (Sync) return _isAdmin && _verifiedKey == AdminKey; } }
-        internal static bool CanUseWorkbench =>
+        internal static int AdminKeyRevision { get { lock (Sync) return _adminKeyRevision; } }
+        private static bool PlayerSession(ServerTranslationCapabilities capabilities) =>
+            capabilities?.FikaDetected == true && string.IsNullOrWhiteSpace(AdminKey) &&
+            SupportsWebContributions && capabilities.SupportsFeature("fika-player-submissions") &&
+            capabilities.SupportsFeature("contribution-receipts");
+        internal static bool FikaPlayer => PlayerSession(ServerTranslationFeature.Capabilities) &&
+            ServerTranslationFeature.Capabilities?.PlayerContributionsAllowed == true;
+        internal static bool FikaReadOnly => PlayerSession(ServerTranslationFeature.Capabilities) &&
+            ServerTranslationFeature.Capabilities?.PlayerContributionsAllowed == false;
+        internal static bool CanUseWorkbench => FikaPlayer ||
             ServerTranslationFeature.Capabilities?.FikaDetected != true ||
             (ServerTranslationFeature.HasIdentifiableConnection && !string.IsNullOrWhiteSpace(AdminKey) && IsAdmin);
-        internal const string WorkbenchLockedMessage = "当前服务器已启用 Fika，请在 F12 验证服务端管理员密钥后使用服务端文本工作台。";
+        internal const string WorkbenchLockedMessage = "本服启用了 Fika。使用已发布的译文可以直接进入游戏；管理全服译文需要服主验证密钥。";
+        internal static bool CanPublishFika(int generation, int keyRevision) =>
+            ServerTranslationFeature.Capabilities?.FikaDetected == true &&
+            ServerTranslationFeature.IsCurrentConnection(generation) && IsAdmin && CanUseWorkbench && AdminKeyRevision == keyRevision;
         internal static int PullRemainingSeconds { get { lock (Sync) return IsAdmin ? 0 : Math.Max(0, (int)Math.Ceiling((_nextPullUtc - DateTime.UtcNow).TotalSeconds)); } }
 
         internal static ServerWorkbenchSnapshot Snapshot
@@ -261,7 +323,7 @@ namespace ConfigurationManagerZhCn
 
         internal static bool Refreshing
         {
-            get { lock (Sync) return _refreshing; }
+            get { lock (Sync) return _refresh != null || _indexCheck != null; }
         }
 
         internal static string Error
@@ -275,10 +337,10 @@ namespace ConfigurationManagerZhCn
             lock (Sync)
             {
                 _resetVersion++;
+                ResetIndex();
                 previous = _sessionCancellation;
                 _sessionCancellation = new CancellationTokenSource();
                 _snapshot = null;
-                _refreshing = false;
                 _error = null;
                 _verifiedKey = null;
                 _isAdmin = false;
@@ -289,54 +351,255 @@ namespace ConfigurationManagerZhCn
             previous.Dispose();
         }
 
-        internal static async Task<ServerWorkbenchSnapshot> RefreshAsync()
+        private static readonly SourceIndexWatch Index = new SourceIndexWatch();
+        private static CancellationTokenSource _indexCheck;
+        private static bool _checkedOnOpen, _catalogDue, _webDue, _staleCatalog;
+        private static bool SupportsIndex => ServerTranslationFeature.Capabilities?.SupportsFeature(SourceIndexStatus.Feature) == true;
+        internal static bool SourceBlocked { get { lock (Sync) return Index.Blocked || _staleCatalog; } }
+        internal static float? IndexProgress { get { lock (Sync) return Index.Status?.Progress; } }
+        internal static string IndexMessage
         {
-            using (BeginOperation())
+            get
+            {
+                lock (Sync) return _staleCatalog && !Index.Blocked
+                    ? "目录已变化，请刷新并核对原文后再提交。" : Index.Message;
+            }
+        }
+        internal static JObject WebIndex
+        {
+            get
             {
                 lock (Sync)
                 {
-                    if (_refreshing) return _snapshot;
-                    _refreshing = true;
+                    var result = Index.Status?.ToJson();
+                    if (result != null)
+                    {
+                        result["message"] = IndexMessage;
+                        result["blocked"] = SourceBlocked;
+                    }
+                    return result;
+                }
+            }
+        }
+
+        private static void ResetIndex()
+        {
+            CloseIndexPanel();
+            Index.Observe(null, DateTime.UtcNow);
+            _catalogDue = _webDue = _staleCatalog = false;
+        }
+
+        internal static void CloseIndexPanel()
+        {
+            lock (Sync)
+            {
+                _checkedOnOpen = false;
+                _indexCheck?.Cancel();
+                var reads = _panelReads;
+                _panelReads = null;
+                _refresh = null;
+                reads?.Cancel();
+                reads?.Dispose();
+            }
+        }
+
+        private static void ObserveIndex(SourceIndexStatus status, bool catalog = false, bool web = false)
+        {
+            if (status == null) return;
+            PublishOperationState(() =>
+            {
+                Index.Observe(status, DateTime.UtcNow);
+                if (status.Scanning || !status.Ready)
+                {
+                    _webDue |= web;
+                    _catalogDue |= catalog || _snapshot != null;
+                    _staleCatalog |= !status.Ready && _catalogDue;
+                }
+            });
+        }
+
+        // Called on Layout only. The previous refresh has left its finally block before
+        // the next check can start. Never attach a read retry to a write or a paid job.
+        internal static Task CheckIndexAsync(DateTime now, bool busy)
+        {
+            lock (Sync)
+            {
+                if (!SupportsIndex || busy || _refresh != null || _indexCheck != null) return Task.CompletedTask;
+                // A different read can observe completion first. A conflicted snapshot
+                // still requires an explicit refresh before a deferred web export.
+                var finished = (_catalogDue || (_webDue && !_staleCatalog)) && Index.Status?.State == "ready";
+                if (_checkedOnOpen && (Index.Expired(now) || (!finished && !Index.Due(now)))) return Task.CompletedTask;
+                if (!CanUseWorkbench || (!IsAdmin && !string.IsNullOrEmpty(AdminKey))) return Task.CompletedTask;
+                _checkedOnOpen = true;
+                _indexCheck = new CancellationTokenSource();
+                return PollIndexAsync(_indexCheck);
+            }
+        }
+
+        private static async Task PollIndexAsync(CancellationTokenSource check)
+        {
+            try
+            {
+                using (BeginOperation(check.Token))
+                {
+                    await RefreshAccessAsync().ConfigureAwait(false);
+                    bool read, export, firstCatalog;
+                    lock (Sync)
+                    {
+                        CheckOperation();
+                        if (!CanReadCatalog) { _catalogDue = _webDue = false; return; }
+                        if (Index.Blocked || Index.Waiting) return;
+                        read = _catalogDue;
+                        firstCatalog = _snapshot == null;
+                        export = _webDue;
+                    }
+                    var snapshot = read ? await FetchCatalogAsync().ConfigureAwait(false) : null;
+                    if (export && !SourceBlocked)
+                    {
+                        // Never export the administrator catalog as a player snapshot.
+                        await WebWorkbenchBridge.ExportServerAsync(IsAdmin ? null : snapshot, check.Token).ConfigureAwait(false);
+                        PublishOperationState(() => _webDue = Index.Waiting);
+                    }
+                    if (firstCatalog && snapshot != null && !FikaPlayer && ServerTranslationFeature.Capabilities.SupportsFeature("provider-status"))
+                        await TranslationPanel.LoadServerProviderAsync().ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                lock (Sync)
+                    if (!check.IsCancellationRequested)
+                    {
+                        Index.Stop();
+                        _error = ex.Message;
+                    }
+            }
+            finally
+            {
+                lock (Sync) { if (_indexCheck == check) _indexCheck = null; }
+                check.Dispose();
+            }
+        }
+
+        internal static void RequireSource(string revision = null)
+        {
+            lock (Sync)
+            {
+                CheckOperation();
+                if (SourceBlocked) throw new InvalidOperationException(IndexMessage);
+                if (SupportsIndex && revision != null && _snapshot?.Revision != revision)
+                    throw new InvalidOperationException("目录已变化，草稿已保留。请重新核对原文和来源。");
+            }
+        }
+
+        private static bool CanReadCatalog => CanUseWorkbench && (IsAdmin ||
+            (string.IsNullOrWhiteSpace(AdminKey) && ServerTranslationFeature.Capabilities.SupportsFeature("contribution-review")));
+
+        internal static async Task<ServerWorkbenchSnapshot> RefreshAsync()
+        {
+            using (BeginCatalogRead())
+            {
+                var operation = ActiveOperation.Value;
+                lock (Sync)
+                {
+                    CheckOperation();
+                    if (_refresh != null) return _snapshot;
+                    _indexCheck?.Cancel();
+                    _refresh = operation;
+                    _checkedOnOpen = true;
                     _error = null;
                 }
                 try
                 {
                     await RefreshAccessAsync().ConfigureAwait(false);
-                    if (!CanUseWorkbench)
+                    lock (Sync)
                     {
-                        lock (Sync) { CheckOperation(); _snapshot = null; }
-                        return null;
+                        CheckOperation();
+                        if (!CanReadCatalog) { _snapshot = null; return null; }
+                        if (Index.Blocked) { _catalogDue = _staleCatalog = true; return null; }
                     }
-                    if (!IsAdmin)
-                    {
-                        if (!ServerTranslationFeature.Capabilities.SupportsFeature("contribution-review"))
-                        {
-                            lock (Sync) { CheckOperation(); _snapshot = null; }
-                            return null;
-                        }
-                        var contribution = await PostCheckedAsync(ContributionCatalogRoute, new JObject()).ConfigureAwait(false);
-                        var playerSnapshot = ParseSnapshot(contribution.ToString(Formatting.None));
-                        lock (Sync) { CheckOperation(); _snapshot = playerSnapshot; }
-                        return playerSnapshot;
-                    }
-                    var modern = ServerTranslationFeature.Capabilities.SupportsFeature("admin-access");
-                    var json = modern
-                        ? (await PostCheckedAsync(CatalogRoute, Authorized(new JObject())).ConfigureAwait(false)).ToString(Formatting.None)
-                        : await AwaitResponseAsync(ServerTranslationFeature.GetJsonAsync(CatalogRoute)).ConfigureAwait(false);
-                    var snapshot = ParseSnapshot(json);
-                    lock (Sync) { CheckOperation(); _snapshot = snapshot; }
-                    return snapshot;
+                    return await FetchCatalogAsync().ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
-                    lock (Sync) { if (ActiveOperation.Value.IsCurrent) _error = ex.Message; }
+                    lock (Sync) { if (operation.IsCurrent) _error = ex.Message; }
                     throw;
                 }
                 finally
                 {
-                    lock (Sync) { if (ActiveOperation.Value.ResetVersion == _resetVersion) _refreshing = false; }
+                    lock (Sync) { if (_refresh == operation) _refresh = null; }
                 }
+            }
+        }
 
+        private static async Task<ServerWorkbenchSnapshot> FetchCatalogAsync()
+        {
+            try
+            {
+                CheckOperation();
+                var admin = IsAdmin;
+                JObject root;
+                if (!admin)
+                    root = await PostCheckedAsync(ContributionCatalogRoute, new JObject()).ConfigureAwait(false);
+                else if (ServerTranslationFeature.Capabilities.SupportsFeature("admin-access"))
+                    root = await PostCheckedAsync(CatalogRoute, Authorized(new JObject())).ConfigureAwait(false);
+                else
+                    root = JObject.Parse(await AwaitResponseAsync(ServerTranslationFeature.GetJsonAsync(CatalogRoute)).ConfigureAwait(false));
+                var snapshot = ParseSnapshot(root);
+                PublishOperationState(() =>
+                {
+                    if (admin != IsAdmin) throw new OperationCanceledException();
+                    PublishCatalog(snapshot);
+                });
+                return snapshot;
+            }
+            catch (ServerWorkbenchException ex) when (ex.IndexUnavailable != null)
+            {
+                ObserveIndex(ex.IndexUnavailable, catalog: true);
+                return null;
+            }
+        }
+
+        private static void PublishCatalog(ServerWorkbenchSnapshot snapshot)
+        {
+            ObserveIndex(snapshot.SourceIndex);
+            _catalogDue = Index.Waiting;
+            _staleCatalog = false;
+            _snapshot = snapshot;
+            _error = null;
+        }
+
+        internal static async Task<ServerWorkbenchSnapshot> RefreshWithLocalCredentialsAsync()
+        {
+            using (BeginOperation())
+            {
+                var capabilities = ServerTranslationFeature.Capabilities;
+                var address = ServerTranslationFeature.CurrentServerAddress;
+                if (capabilities?.IsLocalSolo(address) != true)
+                    throw new InvalidOperationException("本机快捷授权仅适用于未启用 Fika 的本机 SPT，当前连接请手动验证。");
+                var key = LocalSptAdmin.ReadKey(address);
+                if (key == null)
+                    throw new InvalidOperationException("未能从当前 SPT 进程读取本机密钥。请确认服务端与游戏使用同一 Windows 账户，并且可访问服务端模组目录。也可展开“管理员密钥与验证”手动连接。");
+                int keyRevision;
+                lock (Sync)
+                {
+                    CheckOperation();
+                    AdminKey = key;
+                    ActiveOperation.Value.KeyRevision = _adminKeyRevision;
+                    keyRevision = _adminKeyRevision;
+                }
+                try
+                {
+                    var snapshot = await RefreshAsync().ConfigureAwait(false);
+                    if (!IsAdmin) throw new InvalidOperationException("本机密钥未通过验证，请按密钥说明手动验证。");
+                    return snapshot;
+                }
+                finally
+                {
+                    lock (Sync)
+                        if (ActiveOperation.Value.IsCurrent && _adminKeyRevision == keyRevision && !IsAdmin)
+                            AdminKey = string.Empty;
+                }
             }
         }
 
@@ -349,16 +612,24 @@ namespace ConfigurationManagerZhCn
                 lock (Sync) { key = _adminKey; keyRevision = _adminKeyRevision; }
                 var capabilities = ServerTranslationFeature.Capabilities;
                 var admin = !capabilities.WriteAuthRequired && !capabilities.FikaDetected;
-                if (capabilities.SupportsFeature("admin-access") && (!capabilities.FikaDetected ||
+                SourceIndexStatus status = null;
+                if (capabilities.SupportsFeature("admin-access") && (!capabilities.FikaDetected || (SupportsIndex && FikaPlayer) || FikaReadOnly ||
                     (!string.IsNullOrWhiteSpace(key) && ServerTranslationFeature.HasIdentifiableConnection)))
                 {
                     var response = await PostCheckedAsync(AccessRoute, new JObject { ["adminKey"] = key ?? string.Empty }).ConfigureAwait(false);
-                    admin = (bool?)response["isAdmin"] == true;
+                    admin = (!capabilities.FikaDetected || !string.IsNullOrWhiteSpace(key)) && (bool?)response["isAdmin"] == true;
+                    status = SourceIndexStatus.Read(response, SupportsIndex);
                 }
                 lock (Sync)
                 {
                     CheckOperation();
                     if (keyRevision != _adminKeyRevision) return;
+                    if (_isAdmin != admin) _snapshot = null;
+                    if (SupportsIndex)
+                    {
+                        if (status != null) ObserveIndex(status);
+                        else Index.Observe(null, DateTime.UtcNow);
+                    }
                     _verifiedKey = key;
                     _isAdmin = admin;
                 }
@@ -440,6 +711,7 @@ namespace ConfigurationManagerZhCn
         {
             using (BeginOperation())
             {
+                if (FikaPlayer) throw new InvalidOperationException("Fika 玩家请使用本机翻译，校对后提交给服主审核。");
                 if (!string.IsNullOrWhiteSpace(AdminKey) && !IsAdmin)
                     throw new InvalidOperationException("管理员密钥尚未通过验证。请校验正确密钥，或清空后以玩家身份提交待审译文。");
                 var request = Authorized(new JObject { ["mode"] = mode, ["revision"] = revision ?? string.Empty,
@@ -453,6 +725,7 @@ namespace ConfigurationManagerZhCn
                     if (ServerTranslationFeature.Capabilities.SupportsFeature("provider-catalog")) request["machineOptions"] = machineOptions;
                     request["entryIds"] = new JArray(entryIds ?? Enumerable.Empty<string>());
                 }
+                RequireSource(test ? null : revision);
                 var route = test ? ProviderTestRoute : IsAdmin ? JobStartRoute : ContributionStartRoute;
                 lock (Sync)
                 {
@@ -524,16 +797,18 @@ namespace ConfigurationManagerZhCn
             }
         }
 
-        internal static async Task<List<ServerContributionEntry>> GetPendingContributionsAsync()
+        internal static async Task<ServerContributionPage> GetPendingContributionsAsync(int page = 1)
         {
             using (BeginOperation())
             {
-                var response = await PostCheckedAsync(ContributionPendingRoute, Authorized(new JObject())).ConfigureAwait(false);
-                var entries = new List<ServerContributionEntry>();
-                var rows = response["entries"] as JArray;
-                if (rows != null)
-                    foreach (var row in rows.OfType<JObject>())
-                        entries.Add(new ServerContributionEntry
+                var query = new JObject();
+                if (ServerTranslationFeature.Capabilities.SupportsFeature("contribution-pages")) query["page"] = page;
+                var response = await PostCheckedAsync(ContributionPendingRoute, Authorized(query)).ConfigureAwait(false);
+                var rows = response["entries"] as JArray ?? throw new InvalidOperationException("没有收到待审列表，请重试。");
+                var result = new ServerContributionPage { Page = (int?)response["page"] ?? 1,
+                    Pages = (int?)response["pages"] ?? 1, Total = (int?)response["total"] ?? rows.Count };
+                foreach (var row in rows.OfType<JObject>())
+                        result.Entries.Add(new ServerContributionEntry
                         {
                             SubmissionId = (string)row["submissionId"] ?? string.Empty,
                             Mode = (string)row["mode"] ?? string.Empty,
@@ -544,8 +819,7 @@ namespace ConfigurationManagerZhCn
                             SubmittedAt = (string)row["submittedAt"] ?? string.Empty,
                             Stale = (bool?)row["stale"] == true
                         });
-                return entries;
-
+                return result;
             }
         }
 
@@ -554,12 +828,23 @@ namespace ConfigurationManagerZhCn
         {
             using (BeginOperation())
             {
-                await PostCheckedAsync(ContributionDecisionRoute, Authorized(new JObject
+                if (approve)
+                {
+                    RequireSource();
+                    if (SupportsIndex && Snapshot?.Entries.Any(row => row.Id == entry.Id && row.English == entry.Source) != true)
+                        throw new InvalidOperationException("候选原文或缺译资格已变化，请刷新待审列表。");
+                }
+                var receipt = await PostCheckedAsync(ContributionDecisionRoute, Authorized(new JObject
                 {
                     ["submissionId"] = entry.SubmissionId, ["approve"] = approve,
                     ["translation"] = translation ?? string.Empty
                 })).ConfigureAwait(false);
-                return await WithFollowupAsync(approve ? "服务端已批准候选译文。" : "服务端已拒绝候选译文。",
+                if ((bool?)receipt["approved"] != approve || (int?)receipt["saved"] != (approve ? 1 : 0) ||
+                    (receipt["submissionId"] != null && (string)receipt["submissionId"] != entry.SubmissionId))
+                    throw new InvalidOperationException("服务端回执不完整，请先刷新列表核对。");
+                var message = approve ? "服务端已批准候选译文。" : "服务端已拒绝候选译文。";
+                if ((bool?)receipt["restartRequired"] == true) message += " 部分文本需重启服务端。";
+                return await WithFollowupAsync(message + " 回执 " + entry.SubmissionId,
                     RefreshAsync, approve ? (Func<Task<string>>)PullAsync : null).ConfigureAwait(false);
 
             }
@@ -579,7 +864,9 @@ namespace ConfigurationManagerZhCn
                     request["sourceGroup"] = sourceGroup;
                     request["changedOnly"] = changedOnly;
                 }
+                var revision = Snapshot?.Revision;
                 var response = await PostCheckedAsync(ReviewRoute, Authorized(request)).ConfigureAwait(false);
+                ObserveIndex(SourceIndexStatus.Read(response, SupportsIndex));
                 var rows = response["entries"] as JArray;
                 var result = new ServerReviewPage
                 {
@@ -589,7 +876,7 @@ namespace ConfigurationManagerZhCn
                 };
                 if (rows != null)
                     foreach (var row in rows.OfType<JObject>())
-                        result.Entries.Add(new ServerReviewEntry { Mode = (string)row["mode"], Id = (string)row["id"],
+                        result.Entries.Add(new ServerReviewEntry { CatalogRevision = revision, Mode = (string)row["mode"], Id = (string)row["id"],
                             Domain = (string)row["domain"], Source = (string)row["source"],
                             PreviousSource = (string)row["previousSource"], SourceGroup = (string)row["sourceGroup"],
                             Translation = (string)row["translation"], Stale = (bool?)row["stale"] == true,
@@ -603,6 +890,7 @@ namespace ConfigurationManagerZhCn
         {
             using (BeginOperation())
             {
+                RequireSource(entry.CatalogRevision);
                 var result = await PostCheckedAsync(ReviewSaveRoute, Authorized(new JObject { ["mode"] = entry.Mode,
                     ["id"] = entry.Id, ["source"] = entry.Source, ["translation"] = translation,
                     ["expectedTranslation"] = entry.Translation })).ConfigureAwait(false);
@@ -630,6 +918,7 @@ namespace ConfigurationManagerZhCn
                         ["translation"] = translation
                     });
                 }
+                RequireSource(revision);
                 var response = await PostCheckedAsync(SaveRoute, Authorized(new JObject
                 {
                     ["mode"] = mode,
@@ -653,14 +942,29 @@ namespace ConfigurationManagerZhCn
             {
                 var entries = new JArray(pack.Server.Where(item => values.ContainsKey(item.Id)).Select(item => new JObject
                 { ["id"] = item.Id, ["source"] = item.English, ["translation"] = values[item.Id],
-                    ["keepOriginal"] = keepOriginal && string.Equals(item.English.Trim(), values[item.Id], StringComparison.OrdinalIgnoreCase) }));
+                    ["keepOriginal"] = keepOriginal && string.Equals(item.English.Trim(), values[item.Id].Trim(), StringComparison.OrdinalIgnoreCase) }));
                 var admin = IsAdmin;
-                var request = Authorized(new JObject { ["mode"] = "manual", ["revision"] = pack.Revision, ["entries"] = entries });
+                if (pack.PlayerOnly && (!FikaPlayer || !ServerTranslationFeature.IsCurrentConnection(pack.Generation)))
+                    throw new InvalidOperationException("服务器或身份已变化，请重新读取投稿目录。");
+                RequireSource(pack.Revision);
+                // The player list can shrink without a new global revision when another player submits.
+                if (SupportsIndex && !pack.MatchesCatalog(Snapshot, values.Keys))
+                    throw new InvalidOperationException("原文、来源或缺译资格已变化。已保留译文，请核对最新目录。");
+                var request = new JObject { ["mode"] = "manual", ["revision"] = pack.Revision, ["entries"] = entries };
                 if (!admin && ServerTranslationFeature.Capabilities.SupportsFeature("contribution-receipts"))
-                    request["submissionId"] = Guid.NewGuid().ToString("N");
-                var result = await PostCheckedAsync("/simpletranslator/v1/workbench/manual-submit", request).ConfigureAwait(false);
+                    request["submissionId"] = pack.SubmissionFor(entries);
+                var result = FikaPlayer
+                    ? await SubmitWebContributionAsync(pack.Revision, entries, (string)request["submissionId"]).ConfigureAwait(false)
+                    : await PostCheckedAsync("/simpletranslator/v1/workbench/manual-submit", Authorized(request)).ConfigureAwait(false);
                 var message = (admin ? "服务端已保存人工译文 " : "已提交待审候选 ") + ((int?)result["saved"] ?? 0) + " 条。";
-                if (!admin && result["results"] is JArray) message = DescribeContributionReceipt(result, out _, out _);
+                if (admin && (bool?)result["restartRequired"] == true) message += " 部分任务或对话需重启服务端生效。";
+                if (!admin && result["results"] is JArray)
+                {
+                    message = DescribeContributionReceipt(result, out var detail, out _);
+                    if (pack.PlayerOnly && (int?)result["saved"] == 0)
+                        throw new InvalidOperationException("本批未入队，译文已保留。" + detail);
+                    if (request["submissionId"] != null) message += " 投稿批次 " + (string)request["submissionId"];
+                }
                 return await WithFollowupAsync(message, RefreshAsync, admin ? (Func<Task<string>>)PullAsync : null).ConfigureAwait(false);
 
             }
@@ -670,9 +974,20 @@ namespace ConfigurationManagerZhCn
         {
             using (BeginOperation())
             {
+                // An in-flight progress check predates this forced rebuild.
+                lock (Sync) _indexCheck?.Cancel();
                 var response = await PostCheckedAsync(ReloadRoute, Authorized(new JObject())).ConfigureAwait(false);
-                return await WithFollowupAsync("服务端已重新读取，已应用 " + ((int?)response["applied"] ?? 0) + " 个键值。",
-                    RefreshAsync, () => ApplyResponseAsync(response)).ConfigureAwait(false);
+                return await WithFollowupAsync("服务端已重新读取译文，处理 " + ((int?)response["applied"] ?? 0) + " 个键值。",
+                    () =>
+                    {
+                        var status = SourceIndexStatus.Read(response, SupportsIndex);
+                        ObserveIndex(status, catalog: true);
+                        if (!(response["catalog"] is JObject catalog))
+                            return status?.Ready == false ? Task.CompletedTask : RefreshAsync();
+                        var snapshot = ParseSnapshot(catalog);
+                        PublishOperationState(() => PublishCatalog(snapshot));
+                        return Task.CompletedTask;
+                    }, () => ApplyResponseAsync(response)).ConfigureAwait(false);
 
             }
         }
@@ -700,16 +1015,18 @@ namespace ConfigurationManagerZhCn
                         if (property.Value.Type == JTokenType.String)
                             values[property.Name] = (string)property.Value;
                 var removed = response["removedKeys"] as JArray;
-                return (await ClientLocaleRefresher.ApplyCheckedAsync(values,
+                var applied = await ClientLocaleRefresher.ApplyCheckedAsync(values,
                     removed == null ? Enumerable.Empty<string>() : removed.Values<string>(),
-                    (string)response["locale"] ?? "ch", () => operation.IsCurrent).ConfigureAwait(false)).Message;
+                    (string)response["locale"] ?? "ch", () => operation.IsCurrent).ConfigureAwait(false);
+                return applied.Message + ((bool?)response["restartRequired"] == true ? " 部分译文需重启 SPT 服务端后生效。" : "");
 
             }
         }
 
         private static JObject Authorized(JObject request)
         {
-            request["adminKey"] = AdminKey ?? string.Empty;
+            lock (Sync)
+                request["adminKey"] = _isAdmin && _verifiedKey == _adminKey ? _adminKey : string.Empty;
             return request;
         }
 
@@ -727,8 +1044,22 @@ namespace ConfigurationManagerZhCn
         internal static async Task<ServerWorkbenchSnapshot> ReadWebContributionCatalogAsync()
         {
             if (!SupportsWebContributions) throw new InvalidOperationException("当前连接不支持受保护的玩家投稿。");
-            var result = await PostCheckedAsync(ContributionCatalogRoute, WebRequest(new JObject())).ConfigureAwait(false);
-            return ParseSnapshot(result.ToString(Formatting.None));
+            using (BeginCatalogRead())
+            {
+                try
+                {
+                    var result = await PostCheckedAsync(ContributionCatalogRoute, WebRequest(new JObject())).ConfigureAwait(false);
+                    var snapshot = ParseSnapshot(result);
+                    ObserveIndex(snapshot.SourceIndex, web: true);
+                    PublishOperationState(() => _webDue = Index.Waiting);
+                    return snapshot;
+                }
+                catch (ServerWorkbenchException ex) when (ex.IndexUnavailable != null)
+                {
+                    ObserveIndex(ex.IndexUnavailable, web: true);
+                    return null;
+                }
+            }
         }
 
         internal static async Task<int> SubmitWebContributionAsync(string revision, JArray entries)
@@ -745,13 +1076,34 @@ namespace ConfigurationManagerZhCn
                 if (ServerTranslationFeature.Capabilities.FikaDetected)
                 {
                     RequireWorkbenchAccess();
-                    await RefreshAccessAsync().ConfigureAwait(false);
+                    if (!FikaPlayer)
+                    {
+                        await RefreshAccessAsync().ConfigureAwait(false);
+                        if (!IsAdmin) throw new ServerWorkbenchException(WorkbenchLockedMessage, true);
+                    }
+                    else if (!Guid.TryParseExact(submissionId, "N", out _))
+                        throw new InvalidOperationException("需要有效的投稿批次编号。");
                 }
+                RequireSource();
                 var payload = new JObject { ["revision"] = revision, ["entries"] = entries };
                 if (submissionId != null && ServerTranslationFeature.Capabilities.SupportsFeature("contribution-receipts"))
                     payload["submissionId"] = submissionId;
-                return await PostCheckedAsync("/simpletranslator/v1/workbench/web-player-submit", WebRequest(payload)).ConfigureAwait(false);
+                var checkReceipt = FikaPlayer;
+                var result = await PostCheckedAsync("/simpletranslator/v1/workbench/web-player-submit", WebRequest(payload)).ConfigureAwait(false);
+                if (checkReceipt) VerifyPlayerReceipt(submissionId, entries, result);
+                return result;
             }
+        }
+
+        internal static void VerifyPlayerReceipt(string submissionId, JArray submitted, JObject response)
+        {
+            var rows = response["results"] as JArray;
+            if ((string)response["submissionId"] != submissionId || rows == null || rows.Count != submitted.Count ||
+                !rows.OfType<JObject>().Select(row => (string)row["id"]).SequenceEqual(submitted.Select(row => (string)row["id"])) ||
+                rows.Any(row => !new[] { "pending", "approved", "rejected", "skipped", "stale" }.Contains((string)row["state"]) ||
+                    ((string)row["state"] != "skipped" && !Guid.TryParseExact((string)row["candidateId"], "N", out _))) ||
+                (int?)response["saved"] != rows.Count(row => (string)row["state"] != "skipped"))
+                throw new InvalidOperationException("未收到匹配的投稿回执。请查询我的投稿回执，再确认是否需要重试。");
         }
 
         internal static Task<JObject> GetContributionReceiptAsync(string submissionId)
@@ -794,12 +1146,12 @@ namespace ConfigurationManagerZhCn
 
         internal static async Task<string> WithFollowupAsync(string committed, Func<Task> refresh, Func<Task<string>> sync = null)
         {
-            try
-            {
-                if (sync != null) committed += " " + await sync().ConfigureAwait(false);
-                if (refresh != null) await refresh().ConfigureAwait(false);
-            }
-            catch (Exception ex) { return committed + " 客户端刷新或同步未完成：" + ex.GetBaseException().Message; }
+            if (sync != null)
+                try { committed += " " + await sync().ConfigureAwait(false); }
+                catch (Exception ex) { committed += " 更新到当前游戏未完成：" + ex.GetBaseException().Message; }
+            if (refresh != null)
+                try { await refresh().ConfigureAwait(false); }
+                catch (Exception ex) { committed += " 词条列表刷新未完成：" + ex.GetBaseException().Message; }
             return committed;
         }
 
@@ -812,16 +1164,38 @@ namespace ConfigurationManagerZhCn
         {
             using (BeginOperation())
             {
-                if (route != AccessRoute) RequireWorkbenchAccess();
+                CheckOperation();
+                if (route != AccessRoute)
+                {
+                    if (!(FikaReadOnly && (route == PullRoute || route == "/simpletranslator/v1/workbench/contribution-receipt")))
+                        RequireWorkbenchAccess();
+                    if (FikaPlayer && route != PullRoute && route != ContributionCatalogRoute &&
+                        route != "/simpletranslator/v1/workbench/contribution-receipt" &&
+                        route != "/simpletranslator/v1/workbench/web-player-submit")
+                        throw new ServerWorkbenchException("当前为玩家投稿模式，管理操作需要服主验证。", true);
+                }
                 var json = await AwaitResponseAsync(ServerTranslationFeature.PostJsonAsync(route, request.ToString(Formatting.None))).ConfigureAwait(false);
                 var response = JObject.Parse(json);
+                if (response["playerContributionsAllowed"]?.Type == JTokenType.Boolean &&
+                    (route == AccessRoute || route == ContributionCatalogRoute || route == "/simpletranslator/v1/workbench/web-player-submit"))
+                {
+                    PublishOperationState(() =>
+                    {
+                        var capabilities = ServerTranslationFeature.Capabilities;
+                        if (capabilities?.FikaDetected != true) return;
+                        capabilities.PlayerContributionsAllowed = (bool)response["playerContributionsAllowed"];
+                        if (!FikaReadOnly) return;
+                        _snapshot = null;
+                        _catalogDue = _webDue = false;
+                    });
+                }
                 if ((bool?)response["rateLimited"] == true)
                 {
                     var remaining = Math.Max(0, (int?)response["retryAfterSeconds"] ?? 0);
                     if (route == PullRoute && remaining > 0)
                     {
                         lock (Sync) { CheckOperation(); _nextPullUtc = DateTime.UtcNow.AddSeconds(remaining); }
-                        throw new ServerWorkbenchException("拉取仍在冷却中，请等待 " + remaining + " 秒。", false);
+                        throw new ServerWorkbenchException("已有译文更新过于频繁，请等待 " + remaining + " 秒。", false);
                     }
                     throw new ServerWorkbenchException((string)response["error"] ?? "请求过于频繁，请稍后重试。", false);
                 }
@@ -830,18 +1204,41 @@ namespace ConfigurationManagerZhCn
                 if ((bool?)response["ok"] != true)
                 {
                     if ((bool?)response["unauthorized"] == true)
-                        lock (Sync) { CheckOperation(); _isAdmin = false; _snapshot = null; }
-                    throw new ServerWorkbenchException((string)response["error"] ?? "SimpleTranslatorCS 拒绝了请求。",
+                        PublishOperationState(() =>
+                        {
+                            _isAdmin = false;
+                            _snapshot = null;
+                            _catalogDue = _webDue = false;
+                            Index.Observe(null, DateTime.UtcNow);
+                            _staleCatalog = false;
+                        });
+                    var error = new ServerWorkbenchException((string)response["error"] ?? "SimpleTranslatorCS 拒绝了请求。",
                         (bool?)response["unauthorized"] == true, (bool?)response["jobMissing"] == true);
+                    if (!error.Unauthorized && !error.JobMissing && SupportsIndex)
+                    {
+                        if ((bool?)response["conflict"] == true)
+                            PublishOperationState(() => _staleCatalog = true);
+                        else if (response["indexPending"]?.Type == JTokenType.Boolean)
+                        {
+                            var status = SourceIndexStatus.Read(response, true);
+                            if (status?.Ready == false)
+                            {
+                                error.IndexUnavailable = status;
+                                ObserveIndex(status);
+                            }
+                        }
+                    }
+                    throw error;
                 }
                 return response;
 
             }
         }
 
-        internal static ServerWorkbenchSnapshot ParseSnapshot(string json)
+        internal static ServerWorkbenchSnapshot ParseSnapshot(string json) => ParseSnapshot(JObject.Parse(json));
+
+        private static ServerWorkbenchSnapshot ParseSnapshot(JObject root)
         {
-            var root = JObject.Parse(json);
             if ((bool?)root["ok"] == false)
                 throw new InvalidOperationException((string)root["error"] ?? "服务端目录读取失败。");
             var revision = (string)root["revision"];
@@ -850,7 +1247,10 @@ namespace ConfigurationManagerZhCn
             var snapshot = new ServerWorkbenchSnapshot
             {
                 Revision = revision,
+                SourceIndex = SourceIndexStatus.Read(root, SupportsIndex),
                 GeneratedAt = (string)root["generatedAt"] ?? string.Empty,
+                ProtectedCount = (int?)root["protectedCount"] ?? 0,
+                LocalCount = (int?)root["localCount"] ?? 0,
                 RestartRequired = (bool?)root["restartRequired"] == true
             };
             var entries = root["entries"] as JArray;
@@ -864,10 +1264,16 @@ namespace ConfigurationManagerZhCn
                     || (origin != "base" && origin != "mod"))
                     continue;
                 var group = (string)token["sourceGroup"] ?? (origin == "base" ? "base-game" : "unassigned-mod");
+                var field = (string)token["field"] ?? id.Substring(id.LastIndexOf(' ') + 1);
+                var decision = TranslationFoundation.TextEligibility.Decide(english, field);
+                var manual = (bool?)token["manualOnly"] == true || !decision.Allows(true);
+                if (!manual && !decision.Automatic) snapshot.CountAiOnly(group);
+                if (manual) snapshot.CountManual(group);
                 snapshot.Entries.Add(new ServerWorkbenchEntry
                 {
                     Id = id,
                     Domain = (string)token["domain"] ?? "unknown",
+                    ManualOnly = manual, AiOnly = !manual && !decision.Automatic, Field = field,
                     Origin = origin,
                     SourceGroup = group,
                     SourceGroupName = (string)token["sourceGroupName"] ?? (origin == "base" ? "原版游戏 / 未归属" : "未归属 Mod"),

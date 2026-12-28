@@ -174,6 +174,19 @@ def run_suites(report, folder, temp, quick):
         report.note('网页按钮与确认弹窗的浏览器实测', '未测', '需要本机有 Chrome 或 Edge，以及支持 WebSocket 的 Node.js。')
 
     if (il2cpp_game / 'BepInEx/core/BepInEx.Core.dll').is_file():
+        if (il2cpp_game / 'BepInEx/plugins/BetterBepInEx.dll').is_file():
+            output = temp / 'better5-tests'
+            client = temp / 'il2cpp'
+            client.mkdir()
+            with ZipFile(next(folder.glob('*-IL2CPP-SPT5.0be-中文版.zip'))) as archive:
+                for name in (CLIENT_DLL, 'BepInEx/plugins/ConfigurationManager.Json.dll', 'BepInEx/plugins/zh-cn/UI.json'):
+                    archive.extract(name, client)
+            if report.run('IL2CPP 菜单测试准备', [dotnet, 'build', 'tests/Il2CppBetterMenu/Il2CppBetterMenu.csproj',
+                    *build_args, '-o', output, f'-p:GamePath={il2cpp_game}', f'-p:PluginAssemblyPath={client / CLIENT_DLL}']):
+                shutil.copy2(client / 'BepInEx/plugins/zh-cn/UI.json', output / 'zh-cn/UI.json')
+                report.run('IL2CPP BetterBepInEx 接口、补丁和语言切换', [dotnet, output / 'ConfigurationManager.zh-cn.Tests.dll', il2cpp_game])
+        else:
+            report.note('IL2CPP BetterBepInEx 适配', '未测', '5.0 测试目录未安装 BetterBepInEx。')
         report.run('IL2CPP 模拟翻译、术语表与模型列表', [dotnet, 'run', '--project', 'tests/Il2CppApiSmoke/Il2CppApiSmoke.csproj', *build_args])
     else:
         report.note('IL2CPP 模拟翻译', '未测', '找不到 5.0 测试目录里的 BepInEx。')

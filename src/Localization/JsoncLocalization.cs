@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using TranslationFoundation;
 using BepInEx;
 using BepInEx.Logging;
 using ConfigurationManager;
@@ -75,6 +76,33 @@ namespace ConfigurationManagerZhCn
                 _log.LogError(message);
         }
 
+        private static void AuditDefinitions(LocalizationSnapshot snapshot, RuntimePlugin plugin, IList<SettingEntryBase> settings)
+        {
+            try
+            {
+#if IL2CPP
+                var config = (plugin.Instance as BepInEx.Unity.IL2CPP.BasePlugin)?.Config;
+#else
+                var config = plugin.Config;
+#endif
+                if (config == null) { snapshot.AuditUnavailable = true; return; }
+                var visible = new HashSet<string>(settings.Select(TryDefinitionKey).Where(key => key != null), StringComparer.Ordinal);
+                foreach (var pair in config)
+                {
+                    snapshot.ConfigDefinitions++;
+                    var key = "@config:" + EncodeIdentityPart(ConfigFileIdentity(config.ConfigFilePath)) +
+                        EncodeIdentityPart(pair.Key.Section) + EncodeIdentityPart(pair.Key.Key);
+                    if (visible.Contains(key)) continue;
+                    if (pair.Value.Description?.Tags?.Any(tag => tag is System.ComponentModel.BrowsableAttribute attr
+                        ? !attr.Browsable : tag?.GetType().Name == "ConfigurationManagerAttributes" &&
+                        tag.GetType().GetField("Browsable")?.GetValue(tag) is bool browsable && !browsable) == true)
+                        snapshot.HiddenDefinitions++;
+                    else snapshot.UnmatchedDefinitions++;
+                }
+            }
+            catch (Exception) { snapshot.AuditUnavailable = true; }
+        }
+
         internal static void RegisterAndApply(RuntimePlugin plugin, IList<SettingEntryBase> settings)
         {
             var metadata = PluginRuntime.GetMetadata(plugin);
@@ -87,6 +115,7 @@ namespace ConfigurationManagerZhCn
 
             var snapshot = BuildSnapshot(guid, metadata.Name, settings);
             snapshot.PluginVersion = metadata.Version.ToString();
+            AuditDefinitions(snapshot, plugin, settings);
             lock (Sync)
             {
                 LocalizationSnapshot previous;
@@ -113,11 +142,11 @@ namespace ConfigurationManagerZhCn
                 var setting = settings[index];
                 var source = snapshot.Settings[index];
                 UpdateSettingProperty(setting, "Category", FormatDisplay(source.Category,
-                    ResolveSetting(document, source, "Category", source.Category), false));
+                    ResolveSetting(document, source, "Category", source.Category, true), false));
                 UpdateSettingProperty(setting, "DispName", FormatDisplay(source.DispName,
-                    ResolveSetting(document, source, "DispName", source.DispName), false));
+                    ResolveSetting(document, source, "DispName", source.DispName, true), false));
                 UpdateSettingProperty(setting, "Description", FormatDisplay(source.Description,
-                    ResolveSetting(document, source, "Description", source.Description), true));
+                    ResolveSetting(document, source, "Description", source.Description, true), true));
             }
         }
 
@@ -173,8 +202,7 @@ namespace ConfigurationManagerZhCn
                     return null;
                 var source = field == "Category" ? context.Setting.Category :
                     field == "Description" ? context.Setting.Description : context.Setting.DispName;
-                return TranslationWorkItem.ForSetting(context.Guid, context.Setting.StorageKey, field, source,
-                    FieldContext(field) + "；设置键：" + context.Setting.StorageKey);
+                return context.Setting.WorkItem(context.Guid, field, source, FieldContext(field));
             }
         }
 
@@ -236,7 +264,8 @@ namespace ConfigurationManagerZhCn
                 snapshot.CustomControlIndex.TryGetValue(context.Setting.StorageKey, out texts);
                 if (texts == null || !texts.Contains(originalText))
                 {
-                    var dynamicText = originalText.Any(char.IsDigit);
+                    if (TextEligibility.Sensitive(originalText)) return null;
+                    var dynamicText = TextEligibility.IsDynamic(originalText);
                     if ((!explicitCapture && dynamicText) || snapshot.CustomControls.Count >= MaxCustomControlsPerPlugin ||
                         texts != null && texts.Count >= MaxCustomControlsPerSetting) return null;
                     if (texts == null) snapshot.CustomControlIndex[context.Setting.StorageKey] = texts = new HashSet<string>(StringComparer.Ordinal);
@@ -246,6 +275,9 @@ namespace ConfigurationManagerZhCn
                 }
                 var item = TranslationWorkItem.ForCustom(context.Guid, context.Setting.StorageKey, originalText,
                     "自定义控件；设置键：" + context.Setting.StorageKey);
+                if (CurrentItems.TryGetValue(context.Guid, out var index) && index.TryGetValue(item.Id, out var known))
+                    return known;
+                context.Setting.AttachContext(item);
                 item.PluginName = snapshot.PluginName;
                 item.PluginVersion = snapshot.PluginVersion;
                 Dictionary<string, TranslationWorkItem> items;
@@ -286,20 +318,58 @@ namespace ConfigurationManagerZhCn
                 : FormatDisplay(item.Source, translated, item.Field == "Description");
         }
 
-        internal static string GetEnumLocalizedDescription(Type enumType, string enumValueName)
+        internal static string GetEnumLocalizedDescription(Type enumType, string enumValueName, SettingEntryBase owner = null)
         {
             if (enumType == null || string.IsNullOrWhiteSpace(enumValueName) || CurrentDisplayMode == LocalizationDisplayMode.English)
                 return null;
-
-            var typeNames = new[] { enumType.FullName, enumType.Name }.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToArray();
-            foreach (var guid in GetRelevantDocumentGuids(typeNames))
+            var id = "enum|" + (enumType.FullName ?? enumType.Name) + "|" + enumValueName;
+            TranslationWorkItem match = null;
+            lock (Sync)
             {
-                var document = GetDocument(guid);
-                var translated = ResolveEnum(document, typeNames, enumValueName, enumValueName);
-                if (!string.IsNullOrWhiteSpace(translated))
-                    return FormatDisplay(enumValueName, translated, false);
+                if (owner != null)
+                {
+                    if (!SettingContexts.TryGetValue(owner, out var context) ||
+                        !CurrentItems.TryGetValue(context.Guid, out var index) || !index.TryGetValue(id, out match)) return null;
+                }
+                else
+                {
+                    // Some menu callbacks only expose the value. Never choose an arbitrary plugin.
+                    foreach (var guid in Snapshots.Keys)
+                    {
+                        if (!CurrentItems.TryGetValue(guid, out var index) || !index.TryGetValue(id, out var candidate)) continue;
+                        if (match != null) return null;
+                        match = candidate;
+                    }
+                }
             }
-            return null;
+            if (match == null) return null;
+            var aliases = match.EnumAlias == null ? new[] { match.EnumType } : new[] { match.EnumType, match.EnumAlias };
+            var translated = ResolveEnum(GetDocument(match.PluginGuid), aliases, enumValueName, match.Source);
+            if (string.IsNullOrWhiteSpace(translated) && enumType == typeof(UnityEngine.KeyCode) && _machineEnabled)
+                translated = KeyLabel(enumValueName);
+            return string.IsNullOrWhiteSpace(translated) ? null : FormatDisplay(match.Source, translated, false);
+        }
+
+        private static string KeyLabel(string name)
+        {
+            switch (name)
+            {
+                case "None": return "未绑定";
+                case "Return": return "回车";
+                case "Escape": return "退出";
+                case "Space": return "空格";
+                case "Backspace": return "退格";
+                case "Delete": return "删除";
+                case "Insert": return "插入";
+                case "UpArrow": return "上方向键";
+                case "DownArrow": return "下方向键";
+                case "LeftArrow": return "左方向键";
+                case "RightArrow": return "右方向键";
+                case "Mouse0": return "鼠标左键";
+                case "Mouse1": return "鼠标右键";
+                case "Mouse2": return "鼠标中键";
+                default: return null;
+            }
         }
 
         internal static string GetStoredValue(TranslationWorkItem item, TranslationLayer layer)
@@ -315,7 +385,12 @@ namespace ConfigurationManagerZhCn
             if (layer == TranslationLayer.Machine && string.IsNullOrWhiteSpace(value))
                 value = ReadTemporary(item.PluginGuid, item.Id, item.Source);
             if (layer == TranslationLayer.Manual && string.IsNullOrWhiteSpace(value))
+            {
                 value = ReadLegacyItem(document.Base, item);
+                if (!TranslationTracking.CanDisplay(document.Sidecar, "Legacy", item, value)) value = null;
+            }
+            if (layer == TranslationLayer.AI && !TranslationTracking.EffectiveAi(document.Sidecar, item, value)) return string.Empty;
+            if (layer == TranslationLayer.Machine && !TranslationSafety.IsEffectiveTranslation(item, value)) return string.Empty;
             return string.IsNullOrWhiteSpace(value) ? string.Empty : value;
         }
 
@@ -342,7 +417,7 @@ namespace ConfigurationManagerZhCn
         }
 
         internal static void SaveLayer(string pluginGuid, TranslationLayer layer, IEnumerable<TranslationWorkItem> items,
-            IDictionary<string, string> translatedValues, string profile = null)
+            IDictionary<string, string> translatedValues, string profile = null, bool chinese = true)
         {
             if (string.IsNullOrWhiteSpace(pluginGuid))
                 throw new ArgumentException("缺少插件 GUID。", "pluginGuid");
@@ -356,6 +431,11 @@ namespace ConfigurationManagerZhCn
                 sidecar.Remove("Machine");
                 sidecar.Remove("AI");
                 var current = GetCurrentItems(pluginGuid, materialized);
+                var live = TranslationWorkItem.Index(current);
+                foreach (var pending in materialized)
+                    if (pending != null && translatedValues.ContainsKey(pending.Id) &&
+                        (!live.TryGetValue(pending.Id, out var now) || !pending.SameRevision(now)))
+                        throw new InvalidOperationException("插件原文或语境已变化，请刷新后重新核对译文。");
                 TranslationTracking.EnsureBaseline(sidecar, current);
                 PreserveLayerSources(sidecar, document.Base, current);
                 var layerDocument = layer == TranslationLayer.AI
@@ -374,8 +454,10 @@ namespace ConfigurationManagerZhCn
                     if (item.PluginGuid != pluginGuid) throw new InvalidOperationException("译文与插件 GUID 不匹配。");
                     if (!string.IsNullOrWhiteSpace(value))
                     {
+                        if (layer != TranslationLayer.Manual && !item.CanRequest(chinese, layer == TranslationLayer.AI) && !item.UnchangedKey(value))
+                            throw new InvalidOperationException("受保护或需核对的文本须由人工编辑。");
                         if (layer == TranslationLayer.Manual) value = TranslationSafety.PreserveOuterFormatting(item.Source, value);
-                        value = TranslationSafety.Validate(value, item, layer == TranslationLayer.Manual);
+                        value = layer == TranslationLayer.AI ? TranslationSafety.ValidateAiValue(value, item, chinese) : TranslationSafety.Validate(value, item, layer == TranslationLayer.Manual);
                     }
                     if (layer == TranslationLayer.AI)
                     {
@@ -387,9 +469,11 @@ namespace ConfigurationManagerZhCn
                     if (string.IsNullOrWhiteSpace(value))
                         RemoveItem(layerObject, item);
                     else
-                        item.WriteTo(layerObject, value.Trim());
+                        item.WriteTo(layerObject, value);
                     var savedProfile = profile ?? (string)sidecar["Tracking"]?[layer.ToString()]?[item.Id]?["Profile"];
-                    TranslationTracking.Record(sidecar, layer.ToString(), item, value, savedProfile);
+                    TranslationTracking.Record(sidecar, layer.ToString(), item, value, savedProfile, layer == TranslationLayer.AI && value == item.Source);
+                    if (!chinese && layer != TranslationLayer.Manual && sidecar["Tracking"]?[layer.ToString()]?[item.Id] is JObject record)
+                        record["NonChinese"] = true;
                 }
 
                 // Each layer commits its source records with its text in ONE atomic file.
@@ -412,8 +496,8 @@ namespace ConfigurationManagerZhCn
             {
                 string value;
                 if (item.PluginGuid != guid) throw new InvalidOperationException("临时译文的插件不匹配。");
-                if (values.TryGetValue(item.Id, out value))
-                    validated[item.Id] = new TemporaryTranslation { Source = item.Source, Context = item.Context,
+                if (item.CanRequest() && values.TryGetValue(item.Id, out value))
+                    validated[item.Id] = new TemporaryTranslation { Source = item.Source, Context = item.Context, SemanticKey = item.SemanticKey,
                         Value = TranslationSafety.Validate(value, item) };
             }
             lock (Sync)
@@ -435,7 +519,11 @@ namespace ConfigurationManagerZhCn
             {
                 Dictionary<string, TemporaryTranslation> entries;
                 TemporaryTranslation entry;
-                return Temporary.TryGetValue(guid, out entries) && entries.TryGetValue(id, out entry) && entry.Source == source ? entry.Value : null;
+                if (!Temporary.TryGetValue(guid, out entries) || !entries.TryGetValue(id, out entry) || entry.Source != source)
+                    return null;
+                if (CurrentItems.TryGetValue(guid, out var index) && index.TryGetValue(id, out var current) &&
+                    (entry.Context != current.Context || entry.SemanticKey != current.SemanticKey)) return null;
+                return entry.Value;
             }
         }
 
@@ -470,7 +558,7 @@ namespace ConfigurationManagerZhCn
         {
             var inventory = new TranslationInventory();
             var items = snapshot.CreateWorkItems();
-            inventory.Total = items.Count;
+            inventory.Total = 0;
             try
             {
                 // Read exactly what is on disk, including files changed outside the workbench.
@@ -482,18 +570,26 @@ namespace ConfigurationManagerZhCn
                 var machineDocument = document.Machine;
                 foreach (var item in items)
                 {
+                    var decision = item.Decision;
+                    if (!item.CanRequest(ai: true))
+                    {
+                        if (decision.Action == TextAction.Preserve) inventory.Protected++;
+                        else inventory.Excluded++;
+                        continue;
+                    }
+                    inventory.Total++;
                     var manual = ReadItem(sidecar, "Manual", item);
                     var oldManual = ReadLegacyItem(legacy, item);
                     var ai = ReadItem(aiDocument, "AI", item);
                     var machine = ReadItem(machineDocument, "Machine", item);
                     var validManual = !string.IsNullOrWhiteSpace(manual) && TranslationTracking.CanDisplay(sidecar, "Manual", item, manual);
                     var validLegacy = !string.IsNullOrWhiteSpace(oldManual) && TranslationTracking.CanDisplay(sidecar, "Legacy", item, oldManual);
-                    var validAi = TranslationSafety.IsEffectiveTranslation(item, ai) && TranslationTracking.CanDisplay(sidecar, "AI", item, ai);
+                    var validAi = TranslationTracking.EffectiveAi(sidecar, item, ai) && TranslationTracking.CanDisplay(sidecar, "AI", item, ai);
                     var validMachine = TranslationSafety.IsEffectiveTranslation(item, machine) && TranslationTracking.CanDisplay(sidecar, "Machine", item, machine);
                     if (!string.IsNullOrWhiteSpace(manual) || !string.IsNullOrWhiteSpace(oldManual)) inventory.StoredManualIds.Add(item.Id);
                     if (!string.IsNullOrWhiteSpace(ai)) inventory.StoredAiIds.Add(item.Id);
                     if (validManual || validLegacy) inventory.Manual++;
-                    if (validAi) inventory.Ai++;
+                    if (validAi) { inventory.Ai++; if (ai == item.Source) inventory.Kept++; }
                     if (validMachine) inventory.Machine++;
                     if ((validManual || validLegacy) && validAi) inventory.Overlap++;
                     if (validManual || validLegacy || validAi || validMachine) inventory.ValidIds.Add(item.Id);
@@ -754,6 +850,8 @@ namespace ConfigurationManagerZhCn
                 snapshot.Settings.Add(new SettingSnapshot
                 {
                     StorageKey = storageKey,
+                    DefinitionKey = ambiguous ? storageKey : TryDefinitionKey(setting),
+                    ValueType = setting.SettingType?.FullName,
                     HasAmbiguousLegacyKey = ambiguous,
                     Category = category,
                     DispName = name,
@@ -775,13 +873,36 @@ namespace ConfigurationManagerZhCn
                     continue;
                 }
                 var typeName = type.FullName ?? type.Name;
-                foreach (var member in Enum.GetNames(type))
+                var allowed = setting.AcceptableValues;
+                var names = allowed != null && allowed.Length > 0 && allowed.All(value => value != null && value.GetType() == type)
+                    ? allowed.Select(value => Enum.GetName(type, value)).Where(value => value != null)
+                    : Enum.GetNames(type).AsEnumerable();
+                foreach (var member in names)
                 {
                     if (!snapshot.EnumValues.Any(e => e.TypeName == typeName && e.MemberName == member))
-                        snapshot.EnumValues.Add(new EnumValueSnapshot { TypeName = typeName, MemberName = member });
+                        snapshot.EnumValues.Add(new EnumValueSnapshot { TypeName = typeName, MemberName = member, Display = EnumDisplay(type, member) });
                 }
             }
             return snapshot;
+        }
+
+        private static string EnumDisplay(Type type, string member)
+        {
+            if (type == typeof(UnityEngine.KeyCode)) return member;
+            try
+            {
+                var description = type.GetField(member)?.GetCustomAttributes(typeof(System.ComponentModel.DescriptionAttribute), false)
+                    .OfType<System.ComponentModel.DescriptionAttribute>().FirstOrDefault()?.Description;
+                return string.IsNullOrWhiteSpace(description) ? member : description;
+            }
+            catch (Exception) { return member; }
+        }
+
+        private static string TryDefinitionKey(SettingEntryBase setting)
+        {
+            // Custom drawers may expose unrelated properties named Entry or Property.
+            try { return GetStableSettingKey(setting); }
+            catch (Exception) { return null; }
         }
 
         private static string GetStableSettingKey(SettingEntryBase setting)
@@ -954,7 +1075,7 @@ namespace ConfigurationManagerZhCn
                 _machineEnabled ? Guard(document, "Machine", "plugin-name", ReadPath(document.Machine, "Machine", "PluginInfo", "PluginName")) ?? ReadTemporary(document.Guid, "plugin-name", source) : null);
         }
 
-        private static string ResolveSetting(LocalizationDocument document, SettingSnapshot setting, string field, string source)
+        private static string ResolveSetting(LocalizationDocument document, SettingSnapshot setting, string field, string source, bool collect = false)
         {
             var keys = CandidateKeys(setting);
             var id = "setting|" + setting.StorageKey + "|" + field;
@@ -962,7 +1083,8 @@ namespace ConfigurationManagerZhCn
                 _manualEnabled ? Guard(document, "Manual", id, ReadSetting(document.Sidecar, "Manual", keys, field)) : null,
                 _manualEnabled ? Guard(document, "Legacy", id, ReadSetting(document.Base, null, keys, field)) : null,
                 _aiEnabled ? Guard(document, "AI", id, ReadSetting(document.Ai, "AI", keys, field)) : null,
-                _machineEnabled ? Guard(document, "Machine", id, ReadSetting(document.Machine, "Machine", keys, field)) ?? ReadTemporary(document.Guid, id, source) : null);
+                _machineEnabled ? Guard(document, "Machine", id, ReadSetting(document.Machine, "Machine", keys, field)) ?? ReadTemporary(document.Guid, id, source) : null)
+                ?? (_machineEnabled && TextEligibility.Decide(source).Automatic ? OfflineLabels.Resolve(source, collect) : null);
         }
 
         private static string ResolveEnum(LocalizationDocument document, IEnumerable<string> typeNames, string member, string source)
@@ -993,7 +1115,9 @@ namespace ConfigurationManagerZhCn
                 Dictionary<string, TranslationWorkItem> items;
                 TranslationWorkItem item;
                 if (CurrentItems.TryGetValue(document.Guid, out items) && items.TryGetValue(id, out item) &&
-                    !TranslationTracking.CanDisplay(document.Sidecar, layer, item, value)) return null;
+                    (!TranslationTracking.CanDisplay(document.Sidecar, layer, item, value) ||
+                     (layer == "AI" && !TranslationTracking.EffectiveAi(document.Sidecar, item, value)) ||
+                     (layer == "Machine" && !TranslationSafety.IsEffectiveTranslation(item, value)))) return null;
             }
             return value;
         }
@@ -1016,7 +1140,7 @@ namespace ConfigurationManagerZhCn
             foreach (var candidate in candidates)
             {
                 if (!string.IsNullOrWhiteSpace(candidate))
-                    return candidate.Trim();
+                    return TranslationFoundation.TranslationTextRules.RestoreEdges(source, candidate);
             }
             return null;
         }
@@ -1070,7 +1194,8 @@ namespace ConfigurationManagerZhCn
                 }
             }
             if (item.Kind == "Enum")
-                return ReadPath(root, "Enum", item.EnumType, item.EnumMember);
+                return ReadPath(root, "Enum", item.EnumType, item.EnumMember) ??
+                    (item.EnumAlias == null ? null : ReadPath(root, "Enum", item.EnumAlias, item.EnumMember));
             return null;
         }
 
@@ -1124,23 +1249,6 @@ namespace ConfigurationManagerZhCn
             result = new JObject();
             parent[propertyName] = result;
             return result;
-        }
-
-        private static IEnumerable<string> GetRelevantDocumentGuids(IEnumerable<string> typeNames)
-        {
-            var names = new HashSet<string>(typeNames, StringComparer.Ordinal);
-            lock (Sync)
-            {
-                return Snapshots.Values
-                    .Where(snapshot => snapshot.EnumValues.Any(value => names.Contains(value.TypeName) || names.Contains(ShortTypeName(value.TypeName))))
-                    .Select(snapshot => snapshot.Guid).ToArray();
-            }
-        }
-
-        private static string ShortTypeName(string fullName)
-        {
-            var index = fullName != null ? fullName.LastIndexOf('.') : -1;
-            return index >= 0 ? fullName.Substring(index + 1) : fullName;
         }
 
         private static TranslationWorkItem GetSettingWorkItemBySnapshot(string guid, SettingSnapshot setting, string field)
@@ -1436,7 +1544,7 @@ namespace ConfigurationManagerZhCn
 
         private sealed class TemporaryTranslation
         {
-            internal string Source, Context, Value;
+            internal string Source, Context, Value, SemanticKey;
         }
 
         private sealed class SettingContext

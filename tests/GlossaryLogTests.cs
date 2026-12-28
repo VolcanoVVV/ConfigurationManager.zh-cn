@@ -27,6 +27,7 @@ internal static partial class Program
         Check(glossary.Reference(new[] { "GroundZero" }, "en") == "", "Chinese reference is not injected for another target language");
         Check(glossary.Reference(new[] { "GroundZero" }, "zh", 10) == "", "a tiny glossary budget emits no partial reference");
         Reject(() => TranslationGlossary.Parse("raid\t战局\nRAID\t冲突"), "conflicting glossary duplicates are rejected before spending");
+        Reject(() => TranslationGlossary.Parse("raid\ttoken=example-123456"), "sensitive glossary target blocked");
         Reject(() => TranslationGlossary.Parse("invalid line"), "malformed glossary data is rejected");
         Directory.CreateDirectory(ClientGlossary.DirectoryPath);
         File.WriteAllText(ClientGlossary.FilePath, "GroundZero\t中心区\nhideout\t藏身处");

@@ -9,7 +9,7 @@
 两个运行时共用同一次构建的中文网页工作台。离线术语表使用随包提供的 TSV 范例，通过文本编辑器修改后，导入 F12 或网页工作台。安装路径如下。
 
 - `BepInEx/plugins/ConfigurationManager.zh-cn.dll`。
-- IL2CPP 专用的 `BepInEx/plugins/Newtonsoft.Json.dll`。
+- Mono 与 IL2CPP 共用的 `BepInEx/plugins/ConfigurationManager.Json.dll` 独立程序集。
 - `BepInEx/plugins/zh-cn/UI.json`。
 - `BepInEx/plugins/zh-cn/glossary/eft.zh-CN.example.tsv`。
 - `BepInEx/plugins/zh-cn/translations/`。译文文件通过 `_Manual.jsonc`、`_Manual.overrides.jsonc`、`_API.jsonc` 和 `_MT.jsonc` 后缀归类。

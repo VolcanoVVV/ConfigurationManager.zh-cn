@@ -34,7 +34,7 @@ Assert-Equal $taskOverlay.x 588 'Overlay the right edge when neither side has ro
 $taskSmall = Get-DrawerRect 0 0 640 480 640 480
 Assert-Equal $taskSmall.height 464 'Fit short screens with a margin'
 $taskNarrow = Get-DrawerRect 0 0 360 640 360 640
-Assert-Equal $taskNarrow.width 344 'Fit narrow screens'
+Assert-Equal $taskNarrow.width 320 'Use the compact 320px narrow layout'
 
 # Exercise screen edges, moved windows, small screens and ultrawide resolutions.
 $taskCases = 0

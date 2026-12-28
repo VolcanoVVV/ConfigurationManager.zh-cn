@@ -122,7 +122,7 @@ namespace ConfigurationManagerZhCn
         private static void DrawPluginSelector(IList<LocalizationSnapshot> snapshots)
         {
             var batch = UsesBatchPluginSelection(_selectedTab, _machineWeb);
-            GUILayout.BeginVertical(GUI.skin.box);
+            GUILayout.BeginVertical(TranslationPanelTheme.Inset);
             GUILayout.Label(batch ? "批量翻译目标" : "当前编辑的插件", TranslationPanelTheme.Section);
             var title = batch ? BatchSelection.Count == 0 ? "尚未选择插件" : "已选择 " + BatchSelection.Count + " 个插件"
                 : PluginDisplayName(snapshots[_pluginIndex]);
@@ -148,32 +148,34 @@ namespace ConfigurationManagerZhCn
         private static void DrawPluginPicker()
         {
             GUILayout.Window(PluginPickerWindowId, _pickerRect, (GUI.WindowFunction)DrawPluginPickerWindow, GUIContent.none, GUI.skin.window);
-            GUI.BringWindowToFront(PluginPickerWindowId);
+            WorkbenchGui.BringWindowToFront(PluginPickerWindowId);
         }
 
         private static void DrawPluginPickerWindow(int id)
         {
-            GUILayout.BeginHorizontal();
+            GUILayout.BeginHorizontal(TranslationPanelTheme.Toolbar);
             GUILayout.Label(_pickerConfirmForLayout ? "人工译文尚未保存" : _pickerBatch ? "选择批量翻译的插件" : "选择要编辑的插件", TranslationPanelTheme.Section);
             if (GUILayout.Button("取消", GUILayout.Width(60f))) QueuePluginPicker(CancelPluginPicker);
             GUILayout.EndHorizontal();
             if (_pickerConfirmForLayout)
             {
-                GUILayout.Label("当前人工译文有未保存修改。请选择保存后切换、放弃修改或取消。", TranslationPanelTheme.Muted);
+                GUILayout.Label("原文与未保存译文", TranslationPanelTheme.Caption);
                 _pickerConfirmScroll = GUILayout.BeginScrollView(_pickerConfirmScroll, GUILayout.ExpandHeight(true));
                 GUILayout.Label(_manualDraftItem?.Source ?? "", GUI.skin.textArea, GUILayout.MinWidth(0f));
                 GUILayout.Label(_manualValue ?? "", GUI.skin.textArea, GUILayout.MinWidth(0f));
                 GUILayout.EndScrollView();
                 if (!string.IsNullOrEmpty(_pickerError)) GUILayout.Label(_pickerError, TranslationPanelTheme.Notice);
+                GUILayout.BeginHorizontal(TranslationPanelTheme.Toolbar);
                 if (GUILayout.Button("保存后切换", TranslationPanelTheme.Primary)) QueuePluginPicker(() => ResolveEditorNavigation(true));
-                if (GUILayout.Button("放弃修改并切换")) QueuePluginPicker(() => ResolveEditorNavigation(false));
+                if (GUILayout.Button("放弃并切换", TranslationPanelTheme.SecondaryAction)) QueuePluginPicker(() => ResolveEditorNavigation(false));
+                GUILayout.EndHorizontal();
                 return;
             }
-            GUILayout.Label("搜索名称、中文名或 GUID", TranslationPanelTheme.Muted);
-            GUI.SetNextControlName("PluginPickerSearch");
+            GUILayout.Label(Content("搜索 · " + _pickerRows.Length + " 个插件", "按名称、中文名或 GUID 搜索"), TranslationPanelTheme.Caption);
+            WorkbenchGui.SetNextControlName("PluginPickerSearch");
             var search = GUILayout.TextField(_pickerSearch, GUILayout.MinWidth(0f));
             if (search != _pickerSearch) { _pickerSearch = search; _pickerScroll = Vector2.zero; }
-            if (_pickerFocus && Event.current.type == EventType.Repaint) { GUI.FocusControl("PluginPickerSearch"); _pickerFocus = false; }
+            if (_pickerFocus && Event.current.type == EventType.Repaint) { WorkbenchGui.FocusControl("PluginPickerSearch"); _pickerFocus = false; }
             if (_pickerBatch)
             {
                 GUILayout.BeginHorizontal();
@@ -184,7 +186,7 @@ namespace ConfigurationManagerZhCn
             _pickerScroll = GUILayout.BeginScrollView(_pickerScroll, false, false, GUILayout.ExpandHeight(true));
             foreach (var row in _pickerRows)
             {
-                GUILayout.BeginHorizontal();
+                GUILayout.BeginHorizontal(TranslationPanelTheme.Inset);
                 var selected = _pickerBatch ? PickerDraft.Contains(row.Guid) : row.Guid == _selectedPluginGuid;
                 var label = row.Name + (string.IsNullOrEmpty(row.Chinese) ? "" : "\n" + row.Chinese);
                 if (_pickerBatch)
@@ -199,15 +201,16 @@ namespace ConfigurationManagerZhCn
                 }
                 GUILayout.Label(row.Status, TranslationPanelTheme.Muted, GUILayout.Width(Mathf.Min(105f, _pickerRect.width * 0.25f)));
                 GUILayout.EndHorizontal();
-                if (Event.current.type == EventType.Repaint) DrawPickerOutline(GUILayoutUtility.GetLastRect(), selected);
+                if (Event.current.type == EventType.Repaint) DrawPickerOutline(WorkbenchGui.LastLayoutRect(), selected);
             }
             if (_pickerRows.Length == 0) GUILayout.Label("没有匹配的插件", TranslationPanelTheme.Muted);
             GUILayout.EndScrollView();
             if (!string.IsNullOrEmpty(_pickerError)) GUILayout.Label(_pickerError, TranslationPanelTheme.Notice);
-            GUILayout.BeginHorizontal();
-            GUILayout.Label(_pickerBatch ? "已选 " + PickerDraft.Count + " / " + _snapshots.Count : "点击插件后直接切换", TranslationPanelTheme.Muted);
+            GUILayout.BeginHorizontal(TranslationPanelTheme.Toolbar);
+            GUILayout.Label(_pickerBatch ? "已选 " + PickerDraft.Count + " / " + _snapshots.Count : "当前 · " + _selectedPluginGuid, TranslationPanelTheme.SingleLine, GUILayout.MinWidth(0f));
             if (_pickerBatch && GUILayout.Button("应用选择", TranslationPanelTheme.Primary, GUILayout.Width(120f))) QueuePluginPicker(ApplyPluginBatchSelection);
             GUILayout.EndHorizontal();
+            DrawTooltip(_pickerRect);
         }
 
         private static void DrawPickerOutline(Rect rect, bool selected)
@@ -270,7 +273,7 @@ namespace ConfigurationManagerZhCn
                 {
                     var current = _snapshots.FirstOrDefault(snapshot => snapshot.Guid == _manualDraftItem.PluginGuid)?.CreateWorkItems()
                         .FirstOrDefault(item => item.Id == _manualDraftItem.Id);
-                    if (current == null || current.Source != _manualDraftItem.Source || current.Context != _manualDraftItem.Context)
+                    if (!_manualDraftItem.SameRevision(current))
                         throw new InvalidOperationException("插件原文已变化，请保留草稿并重新核对。");
                     JsoncLocalization.SaveLayer(_manualDraftItem.PluginGuid, TranslationLayer.Manual, new[] { _manualDraftItem },
                         new Dictionary<string, string> { [_manualDraftItem.Id] = _manualValue });

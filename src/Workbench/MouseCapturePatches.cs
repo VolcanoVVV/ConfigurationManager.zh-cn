@@ -56,7 +56,8 @@ namespace ConfigurationManagerZhCn
 
         private static void Postfix(SettingEntryBase __0)
         {
-            TranslationPanel.CaptureSettingName(__0, GUILayoutUtility.GetLastRect());
+            if (TranslationPanel.CapturingMenuText && __0 != null && !__0.HideSettingName)
+                TranslationPanel.CaptureSettingName(__0, WorkbenchGui.LastLayoutRect());
         }
     }
 
@@ -70,7 +71,8 @@ namespace ConfigurationManagerZhCn
 
         private static void Postfix(string __0)
         {
-            TranslationPanel.CaptureCategory(__0, GUILayoutUtility.GetLastRect());
+            if (TranslationPanel.CapturingMenuText)
+                TranslationPanel.CaptureCategory(__0, WorkbenchGui.LastLayoutRect());
         }
     }
 
@@ -84,7 +86,8 @@ namespace ConfigurationManagerZhCn
 
         private static void Postfix(ref bool __result)
         {
-            __result = TranslationPanel.CapturePluginHeader(__result, GUILayoutUtility.GetLastRect());
+            if (TranslationPanel.CapturingMenuText)
+                __result = TranslationPanel.CapturePluginHeader(__result, WorkbenchGui.LastLayoutRect());
         }
     }
 
@@ -170,6 +173,8 @@ namespace ConfigurationManagerZhCn
             {
                 var copy = new GUIContent((GUIContent)__args[textIndex]);
                 copy.text = localized;
+                if (!string.IsNullOrWhiteSpace(copy.tooltip))
+                    copy.tooltip = TranslationPanel.LocalizeCustomButton(copy.tooltip);
                 __args[textIndex] = copy;
             }
 
@@ -181,7 +186,7 @@ namespace ConfigurationManagerZhCn
             {
                 _bypass = true;
                 var clicked = (bool)__originalMethod.Invoke(null, __args);
-                var rect = __args.Length > 0 && __args[0] is Rect ? (Rect)__args[0] : GUILayoutUtility.GetLastRect();
+                var rect = __args.Length > 0 && __args[0] is Rect bounds ? bounds : WorkbenchGui.LastLayoutRect();
                 if (clicked)
                     TranslationPanel.CaptureCustomButton(original);
                 else if (!GUI.enabled) TranslationPanel.CaptureCustomLabel(original, rect);
@@ -246,6 +251,8 @@ namespace ConfigurationManagerZhCn
                 {
                     var copy = new GUIContent((GUIContent)__args[index]);
                     copy.text = localized;
+                    if (!string.IsNullOrWhiteSpace(copy.tooltip))
+                        copy.tooltip = TranslationPanel.LocalizeCustomButton(copy.tooltip);
                     __args[index] = copy;
                 }
                 __state = original;
@@ -259,7 +266,8 @@ namespace ConfigurationManagerZhCn
             if (__state == null) return;
             try
             {
-                var rect = __args.Length > 0 && __args[0] is Rect ? (Rect)__args[0] : GUILayoutUtility.GetLastRect();
+                if (!TranslationPanel.ShouldInterceptCustomButton) return;
+                var rect = __args.Length > 0 && __args[0] is Rect bounds ? bounds : WorkbenchGui.LastLayoutRect();
                 TranslationPanel.CaptureCustomLabel(__state, rect);
             }
             finally { _bypass = false; }
@@ -338,6 +346,8 @@ namespace ConfigurationManagerZhCn
             {
                 var copy = new GUIContent((GUIContent)__args[textIndex]);
                 copy.text = localized;
+                if (!string.IsNullOrWhiteSpace(copy.tooltip))
+                    copy.tooltip = TranslationPanel.LocalizeCustomButton(copy.tooltip);
                 __args[textIndex] = copy;
             }
 
@@ -350,7 +360,7 @@ namespace ConfigurationManagerZhCn
             {
                 _bypass = true;
                 var drawnValue = (bool)__originalMethod.Invoke(null, __args);
-                var rect = __args.Length > 0 && __args[0] is Rect ? (Rect)__args[0] : GUILayoutUtility.GetLastRect();
+                var rect = __args.Length > 0 && __args[0] is Rect bounds ? bounds : WorkbenchGui.LastLayoutRect();
                 if (drawnValue != previousValue)
                     TranslationPanel.CaptureCustomButton(original);
                 else if (!GUI.enabled) TranslationPanel.CaptureCustomLabel(original, rect);

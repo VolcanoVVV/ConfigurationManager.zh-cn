@@ -48,6 +48,17 @@ namespace ConfigurationManagerZhCn
         internal static bool IsAvailable { get { return _capabilities != null; } }
         internal static ServerTranslationCapabilities Capabilities { get { return _capabilities; } }
         internal static string ConnectionIdentity { get { return _boundConnection; } }
+        internal static Uri CurrentServerAddress
+        {
+            get
+            {
+                var identity = _boundConnection;
+                if (string.IsNullOrEmpty(identity) || !HasIdentifiableConnection) return null;
+                var host = (string)JArray.Parse(identity)[0];
+                return Uri.TryCreate(host, UriKind.Absolute, out var address) &&
+                    (address.Scheme == Uri.UriSchemeHttp || address.Scheme == Uri.UriSchemeHttps) ? address : null;
+            }
+        }
         internal static bool HasIdentifiableConnection
         {
             get
@@ -307,6 +318,11 @@ namespace ConfigurationManagerZhCn
         internal string ServerVersion;
         internal int ProtocolVersion;
         internal bool FikaDetected;
+        private bool _explicitNonFika;
+        internal bool IsLocalSolo(Uri address) =>
+            _explicitNonFika && !FikaDetected && SupportsFeature("admin-access") && LocalSptAdmin.IsLoopback(address);
+        // Older servers only advertise the submission feature. The server still enforces every request.
+        internal volatile bool PlayerContributionsAllowed = true;
         internal bool WriteAuthRequired;
         internal int PullCooldownSeconds;
         internal string SourceChannel;
@@ -338,6 +354,9 @@ namespace ConfigurationManagerZhCn
                     ProtocolVersion = protocol,
                     ServerVersion = (string)root["serverVersion"] ?? string.Empty,
                     FikaDetected = (bool?)root["fikaDetected"] == true,
+                    _explicitNonFika = root["fikaDetected"]?.Type == JTokenType.Boolean && !(bool)root["fikaDetected"],
+                    PlayerContributionsAllowed = root["playerContributionsAllowed"] == null ||
+                        (root["playerContributionsAllowed"].Type == JTokenType.Boolean && (bool)root["playerContributionsAllowed"]),
                     WriteAuthRequired = (bool?)root["writeAuthRequired"] == true,
                     PullCooldownSeconds = (int?)root["pullCooldownSeconds"] ?? 180
                 };

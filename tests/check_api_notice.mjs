@@ -116,6 +116,97 @@ try {
       window.fetch = fetchFromHost;
     }
   })()`));
+  assert(await evaluate(`(async () => {
+    const saved = window.fetch, savedConfirm = window.confirm;
+    const sessionId = 'ab'.repeat(16);
+    let checked = false;
+    const reply = data => Promise.resolve(new Response(JSON.stringify(data)));
+    window.fetch = (path, ...options) => {
+      if (path === '/api/server-connection') return reply({ id:'test', direct:true, fika:true, reviewSession:sessionId, address:'https://localhost' });
+      if (path === '/api/direct/pending') return reply({ entries:checked ? [] : [
+        { submissionId:'cd'.repeat(16), source:'Test', translation:'测试', player:'test', id:'item', stale:false },
+        { submissionId:'ef'.repeat(16), source:'Old', translation:'原稿', player:'test', id:'old', stale:true }
+      ], page:1, pages:1, total:checked ? 0 : 2 });
+      if (path === '/api/direct/decision') {
+        const body = JSON.parse(options[0].body);
+        checked = body.approve && body.translation === '已审核' && body.reviewSession === sessionId;
+        return reply({ approved:true, submissionId:body.submissionId });
+      }
+      return saved.call(window, path, ...options);
+    };
+    try {
+      await refreshServerConnection();
+      $('pendingTab').click();
+      for(let i=0;i<30 && pending.busy;i++) await new Promise(r=>setTimeout(r,15));
+      if (!$('pendingDialog').open || $('pendingSource').textContent !== 'Test') return false;
+      if ($('readyCards').querySelectorAll('button').length !== 1 || $('staleCards').querySelectorAll('button').length !== 1) return false;
+      $('staleCards').querySelector('button').click();
+      if (!$('pendingApprove').disabled || $('pendingReject').disabled) return false;
+      $('pendingSelect').selectedIndex = 0; $('pendingSelect').onchange();
+      $('pendingText').value = '已审核';
+      window.confirm = () => false;
+      await decideCandidate(true);
+      if (checked) return false;
+      window.confirm = () => true;
+      await decideCandidate(true);
+      return checked && $('decisionCount').textContent === '1' && $('pendingPanel').hidden && $('pendingStatus').textContent.includes('已批准');
+    } finally {
+      $('pendingDialog').close(); window.fetch = saved; window.confirm = savedConfirm;
+      await refreshServerConnection();
+    }
+  })()`));
+  assert.deepEqual(await evaluate(`(async () => {
+    const saved = window.fetch, savedConfirm = window.confirm;
+    let revision = '', checks = 0, writes = 0;
+    const reply = data => Promise.resolve(new Response(JSON.stringify(data)));
+    const row = { id:'entry', group:'fixture', name:'任务', source:'Name', context:'quest', stamp:'stamp' };
+    const conn = { id:'test', direct:true, address:'https://localhost', indexSession:'ef'.repeat(16),
+      sourceIndex:{ waiting:true, blocked:true, message:'正在建立来源索引（37/120）', retryAfterSeconds:1 } };
+    window.fetch = (path, ...options) => {
+      if (path === '/api/server-connection') return reply(conn);
+      if (path === '/api/direct/refresh') {
+        if (JSON.parse(options[0].body).indexSession === conn.indexSession) checks++;
+        revision = 'c'.repeat(32);
+        conn.sourceIndex = { waiting:false, blocked:false, message:'跳过 1 个文件，请检查服务端日志。' };
+        return reply({});
+      }
+      if (path === '/api/server/status') return reply({revision});
+      if (path.startsWith('/api/server/catalog?')) return reply(revision ?
+        {available:true, revision, groups:[{id:'fixture', name:'任务', count:1}], total:1, rows:[row]} : {available:false});
+      if (path === '/api/server/draft') return reply({});
+      if (path === '/api/server/selection-resolve') return reply({rows:[row]});
+      if (path.startsWith('/api/server/') || path === '/api/direct/publish') { writes++; return reply({}); }
+      return saved.call(window, path, ...options);
+    };
+    try {
+      await refreshServerConnection();
+      switchView('server');
+      for (let i = 0; i < 30 && $('total').textContent !== '等待目录'; ++i) await new Promise(resolve => setTimeout(resolve, 10));
+      const building = !$('serverNotice').hidden && $('serverNotice').textContent.includes('37/120') &&
+        !$('rows').textContent.includes('导出') && $('total').textContent === '等待目录' && $('directPublish').disabled;
+      for (let i=0; i<80 && !state.revision; ++i) await new Promise(resolve => setTimeout(resolve, 30));
+      const ready = state.rows[0]?.id === 'entry' && $('serverNotice').textContent.includes('跳过');
+      patch(row, '已填译文');
+      state.selected.set(keyOf(row), row);
+      state.selected.set('gone', {id:'removed', group:'gone'});
+      sourceScope = new Set(['fixture','gone']);
+      revision = 'd'.repeat(32);
+      await refreshInBackground();
+      const preserved = !$('recheckServerDraft').hidden && $('manualSave').disabled && state.edits.get(keyOf(row))?.text === '已填译文';
+      window.confirm = () => true;
+      await $('recheckServerDraft').onclick();
+      const reviewed = state.dirty && state.revision === revision && state.edits.size === 1 && !draftNeedsCheck &&
+        state.selected.size === 1 && sourceScope.size === 1;
+      return { building, ready, checks, preserved, reviewed, writes };
+    } finally {
+      window.fetch = saved;
+      window.confirm = savedConfirm;
+      state.dirty = false;
+      switchView('f12');
+      await refreshServerConnection();
+      await load({restore:true});
+    }
+  })()`), { building:true, ready:true, checks:1, preserved:true, reviewed:true, writes:0 });
   const layout = await evaluate(`(() => {
     const stop = document.querySelector('#apiStop');
     const start = document.querySelector('#translate');
@@ -125,9 +216,9 @@ try {
     const bar = document.querySelector('.task-bar');
     return {
       buttonOrder: !stop.closest('header') && stop.nextElementSibling === start && offlineStop.nextElementSibling.id === 'cfgTranslate',
-      manualMode: !document.querySelector('#manualEditor').hidden && document.querySelector('#providerControls').hidden
+      manualMode: !document.querySelector('#manualGuide').hidden && document.querySelector('#providerControls').hidden
         && document.querySelector('#apiSelection').hidden && document.querySelector('#taskBar').hidden,
-      proportionalWidth: window.innerWidth <= 900 || sidebar.width <= 331,
+      proportionalWidth: window.innerWidth <= 900 || sidebar.width <= Math.max(331, window.innerWidth * .29),
       taskBarAboveEditor: Boolean(bar.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING)
         && getComputedStyle(bar).position === 'sticky',
       menu: document.querySelector('#toolsMenu > summary').textContent,
@@ -135,9 +226,13 @@ try {
     };
   })()`);
   assert.deepEqual(layout, { buttonOrder: true, manualMode: true, proportionalWidth: true, taskBarAboveEditor: true, menu: '更多', modesInSidebar: true });
-  assert(await evaluate(`(() => {
+  assert(await evaluate(`(async () => {
     localStorage.setItem('volcano-paid-api-notice-v1', 'skip');
-    document.querySelector('#apiMode').click();
+    if (document.querySelectorAll('.start-grid article').length !== 3 ||
+        $('startTitle').textContent !== '协作与批量翻译' || !$('batchBoard').hidden ||
+        $('decisionCards').querySelector('.review-card') || getComputedStyle(document.documentElement).colorScheme !== 'light') return false;
+    document.querySelector('#startSettings').click();
+    for (let i = 0; i < 40 && !aiNotice.open; i++) await new Promise(resolve => setTimeout(resolve, 25));
     const accept = document.querySelector('#apiNoticeAccept');
     accept.click();
     return accept.disabled && accept.textContent.includes('5') && document.querySelector('#apiNotice').open &&
@@ -153,6 +248,14 @@ try {
   await evaluate("document.querySelector('#apiNoticeAccept').click()");
   for (let i = 0; i < 40 && !await evaluate('inApiMode()'); ++i) await sleep(50);
   assert.equal(await evaluate('inApiMode()'), true);
+  assert(await evaluate(`(() => {
+    openGuideStep(2);
+    if ($('stepCounter').textContent !== '步骤 3 / 4' || $('translationWorkspace').dataset.mode !== 'api') return false;
+    const fix = $('guideFix');
+    if (fix.hidden || fix.textContent !== '返回选择翻译内容' || !$('trial').disabled) return false;
+    fix.click();
+    return state.guideStep === 0 && !$('guideScopeBody').hidden;
+  })()`));
   const queue = await evaluate(`(async () => {
     for (let i = 0; i < 50 && (state.rows.length !== 24 || !state.revision); i++)
       await new Promise(resolve => setTimeout(resolve, 20));
@@ -186,6 +289,8 @@ try {
     choices()[0].click();
     await document.querySelector('#selectMatching').onclick();
     const batch = await prepareQueueBatch();
+    if ($('batchBoard').hidden || $('queueCount').textContent !== '71 条' || $('batchCount').textContent !== '30 条')
+      return { phase: 'batch-board' };
     if (state.selected.size !== 71 || batch.length !== 30 ||
         batch.some(row => row.id === 'row-0' || row.id === 'row-24')) return { phase: 'exclude', count: state.selected.size, batch };
     await document.querySelector('#apiDraftView').onclick();
@@ -201,7 +306,17 @@ try {
       return Promise.resolve(new Response(JSON.stringify({ values, failed: 28 }), { status: 200 }));
     };
     try {
+      openGuideStep(2);
+      if ($('guideFix').hidden || $('guideFix').textContent !== '返回设置翻译平台' || !$('trial').disabled)
+        return { phase: 'missing-provider-key' };
+      $('guideFix').click();
+      if (state.guideStep !== 1 || $('providerControls').hidden) return { phase: 'provider-help' };
+      document.querySelector('#key').value = 'fixture-never-send';
+      document.querySelector('#key').dispatchEvent(new Event('input'));
       document.querySelector('#model').value = 'manual-model';
+      openGuideStep(2);
+      if (!$('guideFix').hidden || !$('guideBudget').textContent.includes('网页草稿'))
+        return { phase: 'ready-hint' };
       await document.querySelector('#modelRefresh').onclick();
       if (document.querySelector('#modelList').options[0]?.value !== 'fixture-model' ||
           document.querySelector('#model').value !== 'manual-model') return { phase: 'models' };
@@ -214,36 +329,42 @@ try {
     }
   })()`);
   assert.deepEqual(queue, { sent: 30, remaining: 69, edited: 2, draft: true, next: 30, rotatesFailures: true });
-  assert(await evaluate(`(() => {
+  const overflowing = await evaluate(`(() => {
     const root = document.documentElement;
+    openGuideStep(2);
     const previous = root.style.zoom;
     root.style.zoom = '200%';
     try {
-      return ['apiStop', 'translate', 'cancel', 'clear', 'apiMode'].every(id => {
+      return ['apiStop', 'translate', 'cancel', 'clear', 'apiMode'].filter(id => {
         const button = document.getElementById(id);
-        return button.clientWidth > 0 && button.scrollWidth <= button.clientWidth + 1;
+        return button.getClientRects().length && button.scrollWidth > button.clientWidth + 1;
       });
     } finally { root.style.zoom = previous; }
-  })()`));
+  })()`);
+  assert.deepEqual(overflowing, []);
   await evaluate('setAiStop(true)');
   assert.equal(await evaluate("document.querySelector('#translate').disabled"), true);
   assert.equal(await evaluate("document.querySelector('#apiStop').textContent"), '恢复 API');
   assert.equal(await evaluate("document.querySelector('#cfgApiStop').textContent"), '恢复 API');
   await evaluate('setAiStop(false)');
-  assert.equal(await evaluate("document.querySelector('#apiStop').textContent"), '紧急停止');
+  assert.equal(await evaluate("document.querySelector('#apiStop').textContent"), '紧急停止 API');
   await evaluate("state.dirty = false; switchWorkMode('manual')");
-  await evaluate("document.querySelector('#apiMode').click()");
-  assert(await evaluate("document.querySelector('#apiNotice').open && document.querySelector('#apiNoticeAccept').disabled && workbenchConsent === null"));
-  await evaluate("document.querySelector('#apiNoticeCancel').click()");
-  await sleep(150);
+  await evaluate("switchWorkMode('api')");
+  assert(await evaluate("!aiNotice.open && inApiMode() && Boolean(workbenchConsent)"));
+  assert(await evaluate(`(async () => {
+    $('glossaryTab').click();
+    for (let i=0; i<60 && !glossary.doc; i++) await new Promise(r => setTimeout(r, 25));
+    if (!glossary.doc || $('glossaryPanel').hidden || !$('translationWorkspace').hidden || !$('startCards').hidden) return false;
+    updateView();
+    if ($('f12Tab').getAttribute('aria-pressed') !== 'false') return false;
+    $('glossaryProbe').value = 'Test';
+    await $('glossaryCheck').onclick();
+    return !!$('glossaryHits').textContent && $('glossaryCheck').closest('.lexicon-options') !== null;
+  })()`));
   await evaluate("document.querySelector('#cfgTab').click()");
-  assert(await evaluate("!document.querySelector('#cfgFile').disabled && document.querySelector('#cfgApiControls').hidden"));
-  await evaluate("document.querySelector('#cfgEnableApi').click()");
-  assert(await evaluate("document.querySelector('#apiNotice').open && document.querySelector('#cfgApiControls').hidden"));
-  await sleep(5250);
-  await evaluate("document.querySelector('#apiNoticeAccept').click()");
-  for (let i = 0; i < 40 && !await evaluate('Boolean(cfgConsent)'); ++i) await sleep(50);
-  assert(await evaluate("Boolean(cfgConsent) && !document.querySelector('#cfgApiControls').hidden"));
+  assert(await evaluate("!$('cfgFile').disabled && $('cfgApiControls').hidden && $('cfgDetected').textContent === '0' && $('glossaryPanel').hidden"));
+  await evaluate("document.querySelector('#cfgEnableApi').onclick()");
+  assert(await evaluate("!aiNotice.open && Boolean(cfgConsent) && cfgConsent !== workbenchConsent && !document.querySelector('#cfgApiControls').hidden"));
   await evaluate("document.querySelector('#f12Tab').click()");
   assert.equal(await evaluate('cfgConsent'), null);
   assert(await evaluate(`(() => {
@@ -259,7 +380,7 @@ try {
   const closed = await fetch(`http://127.0.0.1:${debugPort}/json/close/${targets.find(target => target.type === 'page').id}`);
   assert(closed.ok, 'Chromium closed the last workbench tab');
   assert.equal(await Promise.race([appExit, sleep(5500).then(() => 'still running')]), 0);
-  console.log('PASS: Chromium mandatory API entry consent, CFG gating, cross-page queue, API stop/resume, 200% controls and last-tab exit.');
+  console.log('PASS: Chromium onboarding, step navigation, glossary, Fika moderation, mandatory API entry consent, CFG gating, cross-page queue, API stop/resume, 200% controls and last-tab exit.');
 } finally {
   connection?.close();
   chrome?.kill();

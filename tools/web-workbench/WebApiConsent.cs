@@ -2,7 +2,7 @@ using Newtonsoft.Json.Linq;
 
 namespace ConfigurationManagerZhCn;
 
-internal sealed class WebApiConsent
+internal sealed class WebApiConsent(ApiUseNotice notice)
 {
     private readonly Dictionary<Guid, (string Scope, long ReadyAt, bool Accepted)> _entries = new();
 
@@ -20,13 +20,15 @@ internal sealed class WebApiConsent
                         _entries.Remove(stale.Key);
                     if (_entries.Count >= 256) throw new InputError("API 确认窗口过多，请关闭不用的工作台标签页。");
                     var token = Guid.NewGuid();
-                    _entries.Add(token, (scope, now + 5_000, false));
-                    return Results.Json(new { consent = token });
+                    var accepted = notice.Accepted;
+                    _entries.Add(token, (scope, now + 5_000, accepted));
+                    return Results.Json(new { consent = token, accepted, text = ApiUseNotice.Text });
                 case "accept":
                     if (!Guid.TryParse((string)body["consent"], out var pending) || !_entries.TryGetValue(pending, out var entry) ||
                         entry.Scope != scope || Environment.TickCount64 < entry.ReadyAt)
                         throw new InputError("请完成五秒倒计时并同意 API 使用声明。");
                     _entries[pending] = (scope, entry.ReadyAt, true);
+                    if (!notice.Remember()) return Results.Json(new { warning = "已同意。本机未能保存记录，重启后需要再次确认。" });
                     return Results.NoContent();
                 case "leave":
                     if (Guid.TryParse((string)body["consent"], out var leaving) && _entries.TryGetValue(leaving, out var old) && old.Scope == scope)

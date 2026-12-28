@@ -14,6 +14,9 @@ namespace ConfigurationManagerZhCn
         internal TranslationFoundation.TranslationGlossary Glossary;
         internal int GlossaryBudget;
         internal Action<TranslationResult> Checkpoint;
+        // Local IDs can differ even when two plugins send identical prompts and fields.
+        internal readonly System.Collections.Generic.Dictionary<string, string[]> CompletedPayloads =
+            new System.Collections.Generic.Dictionary<string, string[]>(StringComparer.Ordinal);
         internal string ProfileTag => new JArray(TranslationFoundation.TranslationRequestPolicy.Version,
             Adapter, Reasoning, MaxOutputTokens, JsonOutput).ToString(Formatting.None);
     }

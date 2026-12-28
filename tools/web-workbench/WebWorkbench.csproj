@@ -11,13 +11,18 @@
     <NoWarn>$(NoWarn);CS0649</NoWarn>
   </PropertyGroup>
   <ItemGroup>
-    <Reference Include="Newtonsoft.Json">
-      <HintPath>../../Dependencies/Newtonsoft.Json/Newtonsoft.Json.dll</HintPath>
+    <Reference Include="ConfigurationManager.Json">
+      <HintPath>../../Dependencies/ConfigurationManager.Json/ConfigurationManager.Json.dll</HintPath>
     </Reference>
     <Compile Include="../../src/Workbench/WebWorkbenchFiles.cs;../../src/Localization/LocalizationModels.cs;../../src/Translation/TranslationClients.cs;../../src/Translation/TranslationSafety.cs;../../src/Translation/AiExecutionOptions.cs" />
     <Compile Include="../../src/Workbench/GlossaryEditorSession.cs;../../src/Localization/TranslationTracking.cs" />
     <EmbeddedResource Include="../glossary-editor/glossary-editor.js" LogicalName="GlossaryEditorScript" />
     <Compile Include="../../Shared/GlossaryDocument.cs;../../Shared/TranslationGlossary.cs;../../Shared/AiModelCatalog.cs;../../Shared/TranslationProviderPresets.cs;../../Shared/TranslationRequestPolicy.cs;../../Shared/BoundedHttpContent.cs;../../Shared/PaidApiBudget.cs" />
+    <Compile Include="../../Shared/TranslationTextRules.cs" />
+    <Compile Include="../../Shared/TextEligibility.cs" />
+    <Compile Include="../../Shared/LocalSptAdmin.cs" />
+    <Compile Include="../../src/Integration/SourceIndexStatus.cs" />
+    <Compile Include="../../Shared/ApiUseNotice.cs" />
     <Content Update="wwwroot/**/*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <Target Name="CreateStandaloneLauncher" AfterTargets="Publish" DependsOnTargets="_GetAppHostPaths"

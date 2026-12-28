@@ -1,0 +1,9 @@
+﻿{
+    "packageVersion":  "13.0.1",
+    "assemblyName":  "ConfigurationManager.Json",
+    "fileName":  "ConfigurationManager.Json.dll",
+    "version":  "13.0.0.0",
+    "token":  "null",
+    "framework":  ".NETStandard,Version=v2.0",
+    "sha256":  "867d8574ab35a4a6f6ef3fb4212524d5d7858d38e2338a8369baecb875a5dbe7"
+}

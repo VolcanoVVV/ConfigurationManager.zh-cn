@@ -25,9 +25,7 @@ namespace ConfigurationManagerZhCn
 {
     [BepInPlugin(PluginGuid, "Volcano ConfigurationManager 汉化扩展", PluginVersion)]
     [BepInDependency("com.bepis.bepinex.configurationmanager", BepInDependency.DependencyFlags.HardDependency)]
-#if !IL2CPP
     [BepInDependency(BetterBepInExCompatibility.Guid, BepInDependency.DependencyFlags.SoftDependency)]
-#endif
     [Browsable(false)]
     public sealed class ConfigurationManagerZhCnPlugin : PluginBase
     {
@@ -43,6 +41,7 @@ namespace ConfigurationManagerZhCn
         internal ConfigEntry<bool> EnableManualTranslation { get; private set; }
         internal ConfigEntry<bool> EnableAiTranslation { get; private set; }
         internal ConfigEntry<bool> EnableMachineTranslation { get; private set; }
+        internal ConfigEntry<OfflineMode> OfflineTranslation { get; private set; }
         internal ConfigEntry<bool> ManualAutoAdvance { get; private set; }
         internal WorkbenchAppearance Appearance { get; private set; }
         internal ConfigEntry<string> MachineProvider { get; private set; }
@@ -59,7 +58,6 @@ namespace ConfigurationManagerZhCn
         internal ConfigEntry<string> AiExtraPrompt { get; private set; }
         internal ConfigEntry<int> AiBatchSize { get; private set; }
         internal ConfigEntry<int> AiMaxInputCharacters { get; private set; }
-        internal ConfigEntry<int> AiRetryCount { get; private set; }
         internal ConfigEntry<string> AiAdapter { get; private set; }
         internal ConfigEntry<string> AiReasoning { get; private set; }
         internal ConfigEntry<int> AiMaxOutputTokens { get; private set; }
@@ -97,6 +95,7 @@ namespace ConfigurationManagerZhCn
             Instance = this;
             MainThreadDispatcher.Initialize();
             BindSettings();
+            ConfigureOfflineLabels();
             JsoncLocalization.Initialize(PluginLogger, DisplayMode.Value,
                 EnableManualTranslation.Value, EnableAiTranslation.Value, EnableMachineTranslation.Value);
             UiLocalization.Initialize(PluginLogger);
@@ -108,11 +107,13 @@ namespace ConfigurationManagerZhCn
             DisplayMode.SettingChanged += delegate
             {
                 JsoncLocalization.SetDisplayMode(DisplayMode.Value);
+                ConfigureOfflineLabels();
                 TranslationPanel.RequestManagerRefresh();
             };
             EnableManualTranslation.SettingChanged += TranslationLayerEnabledChanged;
             EnableAiTranslation.SettingChanged += TranslationLayerEnabledChanged;
             EnableMachineTranslation.SettingChanged += TranslationLayerEnabledChanged;
+            OfflineTranslation.SettingChanged += TranslationLayerEnabledChanged;
             RememberApiCredentials.SettingChanged += delegate
             {
                 TranslationPanel.SetRememberApiCredentials(RememberApiCredentials.Value);
@@ -122,9 +123,7 @@ namespace ConfigurationManagerZhCn
             {
                 var harmony = new Harmony(PluginGuid);
                 harmony.PatchAll(typeof(ConfigurationManagerZhCnPlugin).Assembly);
-#if !IL2CPP
                 BetterBepInExCompatibility.Initialize(PluginLogger);
-#endif
                 PluginLogger.LogInfo("ConfigurationManager.zh-cn " + PluginVersion + " ready.");
             }
             catch (Exception ex)
@@ -153,6 +152,8 @@ namespace ConfigurationManagerZhCn
             EnableManualTranslation = Config.Bind("翻译来源", "启用人工精翻", true, "启用人工译文层；始终拥有最高优先级。");
             EnableAiTranslation = Config.Bind("翻译来源", "启用AI精翻", true, "启用 AI 精翻层；人工译文不存在时使用。");
             EnableMachineTranslation = Config.Bind("翻译来源", "启用机翻", true, "启用机器翻译层；仅作为最后的中文回退。");
+            OfflineTranslation = Config.Bind("翻译来源", "F12 自动补译", OfflineMode.Dictionary,
+                "仅补充 F12 设置显示。Dictionary 使用内置词库，LocalModel 还会将未命中的简短英文发给本机 LibreTranslate（127.0.0.1:5000）。结果仅本次游戏有效。");
             ManualAutoAdvance = Config.Bind("人工精翻", "保存后自动下一项", true, "保存人工译文后自动移动到下一条文本。");
 
             MachineProvider = Config.Bind("机翻接口", "服务商", "Microsoft Translator", "百度、有道、Google、Microsoft、DeepL 或 LibreTranslate；接口机翻结果保存到 zh-cn/MT。");
@@ -179,14 +180,13 @@ namespace ConfigurationManagerZhCn
                 new ConfigDescription("每次 AI 请求最多包含的文本条目数；实际还会按字符预算自动拆小。", new AcceptableValueRange<int>(1, 60)));
             AiMaxInputCharacters = Config.Bind("AI 精翻接口", "单批字符预算", 12000,
                 new ConfigDescription("每次 AI 请求的原文与上下文字符预算。大文件会按此值自动拆批；接口仍提示过大时可调低。", new AcceptableValueRange<int>(1000, 60000)));
-            AiRetryCount = Config.Bind("AI 精翻接口", "临时失败重试次数", 1,
-                new ConfigDescription("仅 HTTP 429/5xx 自动重试；超时、断网和无效结果不自动重发，避免重复消费。已完成检查点立即写盘。", new AcceptableValueRange<int>(0, 3)));
+
             AiAdapter = Config.Bind("AI 精翻接口", "参数适配器", "auto", "auto、generic、openai、deepseek、qwen、gemini。代理地址可手动指定适配器；generic 不发送供应商思考参数。");
             AiReasoning = Config.Bind("AI 精翻接口", "思考强度", "off", "default、off、low、medium、high。Gemini 3 的 off 映射到 low；未知接口使用供应商默认。");
             AiMaxOutputTokens = Config.Bind("AI 精翻接口", "输出token上限", 8192, new ConfigDescription("包含模型推理的输出预算；过小会截断完整 JSON。", new AcceptableValueRange<int>(256, 32768)));
             AiJsonOutput = Config.Bind("AI 精翻接口", "结构化JSON输出", true, "发送 response_format=json_object。不支持此参数的兼容服务可关闭。");
             AiMaxReportedTokens = Config.Bind("AI 精翻接口", "任务已报告token预算", TranslationFoundation.PaidApiBudget.DefaultTokens, new ConfigDescription("发送前预留 token。供应商缺报时保留预留值。0 使用默认额度。", new AcceptableValueRange<int>(0, 10000000)));
-            AiMaxRequests = Config.Bind("AI 精翻接口", "任务请求上限", TranslationFoundation.PaidApiBudget.DefaultRequests, new ConfigDescription("含重试，0 使用默认上限。", new AcceptableValueRange<int>(0, 10000)));
+            AiMaxRequests = Config.Bind("AI 精翻接口", "任务请求上限", TranslationFoundation.PaidApiBudget.DefaultRequests, new ConfigDescription("每批只发送一次，0 使用默认上限。", new AcceptableValueRange<int>(0, 10000)));
             AiStopped = Config.Bind("API 使用确认", "暂停发送API翻译请求", false);
             AiRequestDelayMs = Config.Bind("AI 精翻接口", "请求间隔毫秒", 250, new ConfigDescription("降低持续请求的限流概率。", new AcceptableValueRange<int>(0, 10000)));
             RequestTimeoutSeconds = Config.Bind("翻译", "请求超时秒数", 120, new ConfigDescription("机翻和 AI 请求的超时时间。", new AcceptableValueRange<int>(10, 600)));
@@ -212,12 +212,25 @@ namespace ConfigurationManagerZhCn
         {
             JsoncLocalization.SetEnabledLayers(EnableManualTranslation.Value,
                 EnableAiTranslation.Value, EnableMachineTranslation.Value);
+            ConfigureOfflineLabels();
             TranslationPanel.RequestManagerRefresh();
         }
+
+        private void ConfigureOfflineLabels()
+        {
+            var mode = EnableMachineTranslation.Value && DisplayMode.Value != LocalizationDisplayMode.English
+                ? OfflineTranslation.Value : OfflineMode.Off;
+            if (_activeOfflineMode == mode) return;
+            OfflineLabels.Configure(mode);
+            _activeOfflineMode = mode;
+        }
+
+        private OfflineMode _activeOfflineMode;
 
         private void Update()
         {
             MainThreadDispatcher.Pump();
+            OfflineLabels.Tick();
             ServerTranslationFeature.CheckConnection();
             ServerLocaleSynchronizer.Tick();
             WebWorkbenchBridge.UpdateServerConnection(PluginLogger);
@@ -242,10 +255,9 @@ namespace ConfigurationManagerZhCn
         private void OnDestroy()
 #endif
         {
-#if !IL2CPP
             BetterBepInExCompatibility.Shutdown();
-#endif
             MainThreadDispatcher.Shutdown();
+            OfflineLabels.Configure(OfflineMode.Off);
             TranslationPanel.Shutdown();
             ServerLocaleSynchronizer.StopListening();
             ServerTranslationFeature.Dispose();
@@ -389,10 +401,11 @@ namespace ConfigurationManagerZhCn
 
         private static void Prefix(object __instance, ref ConfigurationManagerScale.State __state)
         {
-#if !IL2CPP
             if (BetterBepInExCompatibility.ReplacementMenuActive) return;
-#endif
             ConfigurationManagerScale.Begin(__instance, ref __state);
+#if IL2CPP
+            ConfigurationManagerWindowDrag.BeginFrame(__state.Active);
+#endif
             TranslationPanel.DrawSidePanel(__instance);
         }
 
@@ -443,7 +456,7 @@ namespace ConfigurationManagerZhCn
                 return false;
             }
 
-            var localized = JsoncLocalization.GetEnumLocalizedDescription(enumValue.GetType(), enumValue.ToString());
+            var localized = JsoncLocalization.GetEnumLocalizedDescription(enumValue.GetType(), enumValue.ToString(), TranslationPanel.CurrentSetting);
             if (string.IsNullOrEmpty(localized))
                 return true;
 
@@ -471,7 +484,7 @@ namespace ConfigurationManagerZhCn
                 var values = enumValues.Cast<Enum>()
                     .Select(x => new
                     {
-                        name = JsoncLocalization.GetEnumLocalizedDescription(setting.SettingType, x.ToString()) ?? x.ToString(),
+                        name = JsoncLocalization.GetEnumLocalizedDescription(setting.SettingType, x.ToString(), setting) ?? x.ToString(),
                         val = Convert.ToInt64(x)
                     })
                     .ToArray();

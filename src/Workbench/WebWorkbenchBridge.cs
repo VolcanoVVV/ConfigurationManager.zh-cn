@@ -15,7 +15,18 @@ namespace ConfigurationManagerZhCn
     {
         private static WebWorkbenchFiles Files => new WebWorkbenchFiles(Paths.PluginPath);
         private static ServerWorkbenchSnapshot _serverCatalog;
-        private static string _serverExport;
+        private static int _exportKeyRevision;
+        private static bool _exportAdmin;
+        internal static bool MatchesExportRole(int revision, bool admin) =>
+            revision == ServerWorkbenchClient.AdminKeyRevision && admin == ServerWorkbenchClient.IsAdmin;
+        private static string _serverExport, _panelRevisionAtExport;
+
+        private static bool WebCatalogChanged()
+        {
+            var latest = ServerWorkbenchClient.Snapshot;
+            return _serverCatalog != null && latest != null && latest.Revision != _panelRevisionAtExport &&
+                latest.Revision != _serverCatalog.Revision;
+        }
         private static int _generation;
         private static JObject _preview;
         private static Vector2 _scroll;
@@ -30,6 +41,7 @@ namespace ConfigurationManagerZhCn
         private static int _connectionGeneration = -1;
         private static string _connectionId;
         private static bool _connectionLocked, _publishedConnection, _connectionWriteFailed;
+        private static string _publishedIndexMessage;
         private static float _nextConnectionCheck;
         private static float _nextReceiptCheck;
         private static Task _receiptRefresh;
@@ -43,7 +55,9 @@ namespace ConfigurationManagerZhCn
             var generation = ServerTranslationFeature.Generation;
             var available = ServerWorkbenchClient.SupportsWebContributions;
             var locked = available && !ServerWorkbenchClient.CanUseWorkbench;
-            var changed = generation != _connectionGeneration || available != (_connectionId != null) || locked != _connectionLocked;
+            var indexMessage = available && !locked ? ServerWorkbenchClient.IndexMessage : null;
+            var changed = generation != _connectionGeneration || available != (_connectionId != null) ||
+                locked != _connectionLocked || indexMessage != _publishedIndexMessage;
             if (!force && !changed && available && !locked && now >= _nextReceiptCheck &&
                 (_receiptRefresh == null || _receiptRefresh.IsCompleted) &&
                 ServerTranslationFeature.Capabilities?.SupportsFeature("contribution-receipts") == true)
@@ -63,6 +77,7 @@ namespace ConfigurationManagerZhCn
                 }
                 if (available && _connectionId == null) _connectionId = Guid.NewGuid().ToString("N");
                 _connectionLocked = locked;
+                _publishedIndexMessage = indexMessage;
                 PublishServerConnection(log);
                 if (force)
                 {
@@ -85,9 +100,13 @@ namespace ConfigurationManagerZhCn
             if (_connectionId == null && !_publishedConnection) return;
             try
             {
+                var index = _connectionLocked ? null : ServerWorkbenchClient.WebIndex;
+                if (index != null && WebCatalogChanged())
+                    index["blocked"] = true;
                 Files.Write("server", "connection", new JObject
                 {
                     ["id"] = _connectionId, ["locked"] = _connectionLocked,
+                    ["sourceIndex"] = index,
                     ["expiresUtcTicks"] = DateTime.UtcNow.AddSeconds(20).Ticks
                 });
                 _publishedConnection = _connectionId != null;
@@ -100,13 +119,18 @@ namespace ConfigurationManagerZhCn
             }
         }
 
-        internal static void DrawToolbar()
+        internal static void DrawDraftToggle()
         {
             if (Event.current.type == EventType.Layout) _openForLayout = _open;
-            if (GUILayout.Button(TranslationPanel.Content("打开网页", "打开本机网页汉化工作台"), GUILayout.ExpandWidth(true))) Run(OpenWorkbench);
             if (GUILayout.Button(TranslationPanel.Content(_openForLayout ? "快照与草稿 ▴" : "快照与草稿 ▾", "刷新网页快照、应用草稿或提交服务端译文"),
-                GUILayout.ExpandWidth(true)))
+                TranslationPanelTheme.Nav, GUILayout.MinWidth(0f), GUILayout.ExpandWidth(true)))
                 _open = !_open;
+        }
+
+        internal static string OpenFromCompact()
+        {
+            Run(OpenWorkbench);
+            return _status;
         }
 
         internal static void DrawDetails(bool manualDirty, bool jobRunning)
@@ -138,7 +162,8 @@ namespace ConfigurationManagerZhCn
                     catch (Exception ex) { _draftStatus = "读取网页草稿状态失败：" + ex.GetBaseException().Message; }
                 }
             }
-            GUILayout.Label("刷新快照可将游戏内最新原文与译文发给网页。网页草稿在这里确认应用或投稿。", TranslationPanelTheme.Muted);
+            GUILayout.BeginVertical(TranslationPanelTheme.Inset);
+            GUILayout.Label(TranslationPanel.Content("快照与草稿", "刷新快照后可在网页编辑，保存草稿后在这里应用或提交审核。"), TranslationPanelTheme.Caption);
             if (!string.IsNullOrEmpty(_draftStatus)) GUILayout.Label(_draftStatus, TranslationPanelTheme.Muted);
             var enabled = GUI.enabled;
             GUI.enabled = enabled && _pending == null;
@@ -159,8 +184,8 @@ namespace ConfigurationManagerZhCn
                 foreach (var row in (JArray)_preview["edits"])
                     GUILayout.Label((string)row["source"] + "\n" + (string)row["text"], TranslationPanelTheme.Muted);
                 GUILayout.EndScrollView();
-                GUI.enabled = enabled && _pending == null && ServerWorkbenchClient.SupportsWebContributions;
-                if (GUILayout.Button("确认提交玩家投稿"))
+                GUI.enabled = enabled && _pending == null && ServerWorkbenchClient.SupportsWebContributions && !ServerWorkbenchClient.SourceBlocked;
+                if (GUILayout.Button("提交给服主审核"))
                 {
                     var preview = _preview;
                     _preview = null;
@@ -172,6 +197,7 @@ namespace ConfigurationManagerZhCn
             if (manualDirty) GUILayout.Label("当前人工译文有未保存修改，请先保存或放弃。", TranslationPanelTheme.Muted);
             if (_pending != null) GUILayout.Label("正在等待服务端回应…", TranslationPanelTheme.Muted);
             else if (!string.IsNullOrEmpty(_status)) GUILayout.Label(_status, TranslationPanelTheme.Muted);
+            GUILayout.EndVertical();
         }
 
         private static void Run(Func<string> action)
@@ -226,14 +252,21 @@ namespace ConfigurationManagerZhCn
                 var indexed = changes.ToDictionary(change => change.Id, StringComparer.Ordinal);
                 foreach (var item in snapshot.CreateWorkItems(TranslationScope.All))
                 {
+                    if (item.Decision.Action == TranslationFoundation.TextAction.Exclude ||
+                        TranslationFoundation.TextEligibility.Sensitive(item.RelatedDescription) ||
+                        TranslationFoundation.TextEligibility.Sensitive(item.Context)) continue;
                     var row = new JObject
                     {
+                        ["manualOnly"] = !item.CanRequest(ai: true), ["eligibility"] = item.Decision.Reason,
                         ["id"] = item.Id, ["group"] = snapshot.Guid, ["name"] = snapshot.PluginName,
                         ["version"] = snapshot.PluginVersion, ["source"] = item.Source, ["context"] = item.Context,
                         ["field"] = item.Field ?? item.Kind, ["manual"] = JsoncLocalization.GetStoredValue(item, TranslationLayer.Manual),
                         ["ai"] = JsoncLocalization.GetStoredValue(item, TranslationLayer.AI),
                         ["machine"] = JsoncLocalization.GetStoredValue(item, TranslationLayer.Machine)
                     };
+                    if (item.SemanticKey != null) row["semanticKey"] = item.SemanticKey;
+                    if (item.ValueType != null) row["valueType"] = item.ValueType;
+                    if (item.Kind == "Custom") row["entryKey"] = item.EntryKey;
                     if (item.OriginalSection != null) row["section"] = item.OriginalSection;
                     if (!string.IsNullOrWhiteSpace(item.BriefDescription)) row["descriptionHint"] = item.BriefDescription;
                     if (indexed.TryGetValue(item.Id, out var change))
@@ -267,26 +300,37 @@ namespace ConfigurationManagerZhCn
             return "已导出 " + rows.Count + " 条 F12 文本。";
         }
 
-        private static async Task<string> ExportServerAsync()
+        internal static async Task<string> ExportServerAsync(ServerWorkbenchSnapshot playerCatalog = null,
+            System.Threading.CancellationToken token = default(System.Threading.CancellationToken))
         {
             var generation = ServerTranslationFeature.Generation;
-            var snapshot = await ServerWorkbenchClient.ReadWebContributionCatalogAsync().ConfigureAwait(false);
+            var keyRevision = ServerWorkbenchClient.AdminKeyRevision;
+            var admin = ServerWorkbenchClient.IsAdmin;
+            var snapshot = playerCatalog ?? await ServerWorkbenchClient.ReadWebContributionCatalogAsync().ConfigureAwait(false);
+            if (snapshot == null) return "已请求刷新网页服务端快照，原有草稿已保留。";
             return await MainThreadDispatcher.InvokeAsync(() =>
             {
-                if (!ServerTranslationFeature.IsCurrentConnection(generation) || !ServerWorkbenchClient.CanUseWorkbench ||
+                token.ThrowIfCancellationRequested();
+                if (!MatchesExportRole(keyRevision, admin) ||
+                    !ServerTranslationFeature.IsCurrentConnection(generation) || !ServerWorkbenchClient.CanUseWorkbench ||
                     _connectionGeneration != generation || _connectionId == null)
                     throw new InvalidOperationException("服务器会话已切换，请重新导出。");
                 var rows = new JArray(snapshot.Entries.Select(item => new JObject
                 {
                     ["id"] = item.Id, ["group"] = item.SourceGroup, ["name"] = item.SourceGroupName,
-                    ["source"] = item.English, ["context"] = item.Domain, ["field"] = item.Domain, ["manual"] = item.Chinese
+                    ["source"] = item.English, ["context"] = item.Domain, ["field"] = item.Domain, ["manual"] = "",
+                    ["manualOnly"] = item.ManualOnly, ["gameDomain"] = item.Domain, ["sourceField"] = item.Field ?? (item.Id.Contains(" ") ? item.Id.Substring(item.Id.LastIndexOf(' ') + 1) : "text")
                 }));
-                if (_serverCatalog != null && _generation == generation && _serverCatalog.Revision == snapshot.Revision)
+                if (_serverCatalog != null && _generation == generation && MatchesExportRole(_exportKeyRevision, _exportAdmin) &&
+                    _serverCatalog.Revision == snapshot.Revision)
                 {
                     var current = Files.Read("server", "snapshot");
                     if ((string)current?["revision"] == _serverExport && (string)current["connection"] == _connectionId &&
                         SameServerRows((JArray)current["rows"], rows))
+                    {
+                        _panelRevisionAtExport = ServerWorkbenchClient.Snapshot?.Revision;
                         return "服务端网页快照已是最新，可继续使用现有草稿。";
+                    }
                 }
                 _preview = null;
                 var export = Guid.NewGuid().ToString("N");
@@ -310,6 +354,9 @@ namespace ConfigurationManagerZhCn
                 Files.Write("server", "snapshot", file);
                 _generation = generation;
                 _serverCatalog = snapshot;
+                _exportKeyRevision = keyRevision;
+                _exportAdmin = admin;
+                _panelRevisionAtExport = ServerWorkbenchClient.Snapshot?.Revision;
                 _serverExport = export;
                 return "已导出 " + rows.Count + " 条服务端文本。";
             }).ConfigureAwait(false);
@@ -318,7 +365,7 @@ namespace ConfigurationManagerZhCn
         private static bool SameServerRows(JArray previous, JArray current)
         {
             if (previous == null || previous.Count != current.Count) return false;
-            var fields = new[] { "id", "group", "name", "source", "context", "field", "manual" };
+            var fields = new[] { "id", "group", "name", "source", "context", "field", "manual", "gameDomain", "sourceField", "manualOnly" };
             for (var index = 0; index < current.Count; index++)
                 if (fields.Any(field => !JToken.DeepEquals(previous[index][field], current[index][field]))) return false;
             return true;
@@ -373,10 +420,11 @@ namespace ConfigurationManagerZhCn
                 {
                     var id = (string)row["id"];
                     if (string.IsNullOrEmpty(id) || !current.TryGetValue(id, out var item) || item.Source != (string)row["source"] ||
-                        item.Context != (string)row["context"] || row["base"]?.Type != JTokenType.String)
-                        throw new InvalidOperationException("原文、语境或草稿已变化，整批未应用。请重新导出并核对。");
+                        item.Context != (string)row["context"] || item.SemanticKey != (string)row["semanticKey"] ||
+                        row["base"]?.Type != JTokenType.String)
+                        throw new InvalidOperationException("原文、语境或草稿版本已变化，整批未应用。请更新网页工作台、刷新快照并核对。");
                     if (values.ContainsKey(id)) throw new InvalidOperationException("草稿含重复条目。");
-                    values.Add(id, ValidateText(row, item, parsed == TranslationLayer.Manual));
+                    values.Add(id, ValidateText(row, item, parsed == TranslationLayer.Manual, parsed == TranslationLayer.AI));
                     items.Add(item);
                     expected.Add(id, (string)row["base"]);
                 }
@@ -407,17 +455,21 @@ namespace ConfigurationManagerZhCn
             return detail;
         }
 
-        internal static string ValidateText(JObject row, TranslationWorkItem item, bool allowOriginal)
+        internal static string ValidateText(JObject row, TranslationWorkItem item, bool allowOriginal, bool ai = false)
         {
             if (row["text"]?.Type != JTokenType.String) throw new InvalidOperationException("译文必须是文本。");
             var value = (string)row["text"];
             if (value.Length > 4000) throw new InvalidOperationException("单条译文最多 4000 字符。");
             if (allowOriginal) value = TranslationSafety.PreserveOuterFormatting(item.Source, value);
-            return string.IsNullOrWhiteSpace(value) ? "" : TranslationSafety.Validate(value, item, allowOriginal);
+            return string.IsNullOrWhiteSpace(value) ? "" : ai ? TranslationSafety.ValidateAiValue(value, item) : TranslationSafety.Validate(value, item, allowOriginal);
         }
 
         private static void CheckServerDraft(JObject draft)
         {
+            if (!MatchesExportRole(_exportKeyRevision, _exportAdmin))
+                throw new InvalidOperationException("授权已变化，请刷新网页服务端快照并重新核对草稿。");
+            if (ServerTranslationFeature.Capabilities?.SupportsFeature(SourceIndexStatus.Feature) == true && WebCatalogChanged())
+                throw new InvalidOperationException("服务器目录已更新，请刷新网页服务端快照并核对草稿。");
             if (_serverCatalog == null || !ServerWorkbenchClient.SupportsWebContributions || !ServerWorkbenchClient.CanUseWorkbench ||
                 !ServerTranslationFeature.IsCurrentConnection(_generation) || (string)draft["connection"] != _connectionId ||
                 (string)draft["revision"] != _serverExport)
@@ -447,9 +499,9 @@ namespace ConfigurationManagerZhCn
                     entry.English != (string)row["source"])
                     throw new InvalidOperationException("投稿包含重复、未知或变化的原文。");
                 var item = TranslationWorkItem.ForServerText(id, entry.English, entry.Domain);
-                var value = ValidateText(row, item, false);
+                var value = ValidateText(row, item, false, (string)draft["layer"] == "ai" || (string)draft["workMode"] == "api");
                 if (string.IsNullOrWhiteSpace(value)) throw new InvalidOperationException("投稿不能清空服务端译文。");
-                result.Add(new JObject { ["id"] = id, ["source"] = entry.English, ["translation"] = value });
+                result.Add(new JObject { ["id"] = id, ["source"] = entry.English, ["translation"] = value, ["keepOriginal"] = value == entry.English });
             }
             return result;
         }
@@ -459,6 +511,7 @@ namespace ConfigurationManagerZhCn
             var draft = LoadDraft("server", 30);
             if (!JToken.DeepEquals(preview, draft)) throw new InvalidOperationException("草稿已变化，请重新预览。");
             CheckServerDraft(draft);
+            ServerWorkbenchClient.RequireSource();
             var entries = ServerEntries(draft);
             Receipt("server", draft, "unconfirmed", "已发起投稿，最终结果尚未确认。请勿直接重试。");
             JObject result;
@@ -466,6 +519,11 @@ namespace ConfigurationManagerZhCn
             {
                 result = await ServerWorkbenchClient.SubmitWebContributionAsync(_serverCatalog.Revision, entries,
                     (string)draft["id"]).ConfigureAwait(false);
+            }
+            catch (ServerWorkbenchException ex) when (ex.IndexUnavailable != null)
+            {
+                Receipt("server", draft, "indexUnavailable", "来源目录暂不可用，未投稿。请在刷新快照后核对并重新保存草稿。");
+                throw;
             }
             catch (ServerWorkbenchException)
             {

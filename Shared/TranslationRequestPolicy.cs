@@ -6,7 +6,7 @@ namespace TranslationFoundation
 {
     internal static class TranslationRequestPolicy
     {
-        internal const string Version = "translation-policy-v1";
+        internal const string Version = "translation-policy-v2";
         internal static string Adapter(string endpoint, string configured = "auto")
         {
             if (!string.Equals(configured, "auto", StringComparison.OrdinalIgnoreCase)) return configured;
@@ -21,6 +21,9 @@ namespace TranslationFoundation
             return "generic";
         }
 
+        internal static bool SupportsJsonObject(string endpoint) =>
+            !Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) || uri.Host != "api.anthropic.com";
+
         internal static Dictionary<string, object> Parameters(string endpoint, string model, string adapter,
             string reasoning, int maxOutputTokens, bool jsonOutput)
         {
@@ -30,7 +33,9 @@ namespace TranslationFoundation
             var modernOpenAi = adapter == "openai" && (model.StartsWith("gpt-5", StringComparison.OrdinalIgnoreCase) ||
                 model.StartsWith("gpt-6", StringComparison.OrdinalIgnoreCase) || model.StartsWith("o", StringComparison.OrdinalIgnoreCase));
             if (maxOutputTokens > 0) result[modernOpenAi ? "max_completion_tokens" : "max_tokens"] = Math.Max(256, Math.Min(32768, maxOutputTokens));
-            if (jsonOutput) result["response_format"] = new Dictionary<string, object> { ["type"] = "json_object" };
+            // Anthropic's Chat Completions bridge rejects json_object, including with a manual adapter.
+            if (jsonOutput && SupportsJsonObject(endpoint))
+                result["response_format"] = new Dictionary<string, object> { ["type"] = "json_object" };
             if (mode == "default") return result;
             if (mode != "off" && mode != "low" && mode != "medium" && mode != "high")
                 throw new ArgumentException("思考强度必须是 default、off、low、medium 或 high。");

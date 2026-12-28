@@ -80,6 +80,8 @@ namespace TranslationFoundation
                     cells[0].Length > 80 || cells[1].Length > 120 || cells.Any(cell => cell.Any(char.IsControl)))
                     throw new InvalidDataException("术语表每行须为 原文<Tab>译文，原文最多80、译文最多120字符。");
                 var source = cells[0].Trim(); var target = cells[1].Trim();
+                if (TextEligibility.Sensitive(source) || TextEligibility.Sensitive(target))
+                    throw new InvalidDataException("术语表含疑似凭据，已停止。请移除敏感内容后重试。");
                 if (entries.ContainsKey(source)) throw new InvalidDataException("术语表有重复原文：" + source);
                 if (entries.Count >= 2000) throw new InvalidDataException("术语表最多2000条。");
                 // Boundaries avoid 'raider' matching 'raid'. Whitespace aliases also match '_' and '-'.
@@ -92,7 +94,7 @@ namespace TranslationFoundation
                 .ThenBy(e => e.Source, StringComparer.Ordinal).ToList(), enabled, characters, count);
         }
 
-        internal string Reference(IEnumerable<string> sources, string targetLanguage, int characterBudget = int.MaxValue)
+        internal string Reference(IEnumerable<string> sources, string targetLanguage, int characterBudget = int.MaxValue, bool gameText = false)
         {
             if (!_enabled || _maxEntries == 0 || _maxCharacters == 0 || !IsChinese(targetLanguage)) return "";
             var texts = sources.Where(s => !string.IsNullOrWhiteSpace(s)).ToArray();
@@ -102,6 +104,7 @@ namespace TranslationFoundation
             foreach (var entry in _entries)
             {
                 if (added >= _maxEntries) break;
+                if (gameText && TranslationTextRules.ContainsGameWord(entry.Source)) continue;
                 if (!texts.Any(entry.Match.IsMatch)) continue;
                 var pair = (added > 0 ? "," : "") + Quote(entry.Source) + ":" + Quote(entry.Target);
                 if (result.Length + pair.Length + 1 > limit) continue;

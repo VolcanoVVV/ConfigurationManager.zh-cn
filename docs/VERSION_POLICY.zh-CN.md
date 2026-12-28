@@ -17,12 +17,12 @@
 
 ## 当前版本与维护位置
 
-2026-11-27，维护者将 F12 与独立网页更新至 2.14.2，配套服务端版本为 1.5.0。正式安装包及其校验清单由两个仓库的 GitHub Releases 提供。
+2026-11-27，维护者将 F12 与独立网页更新至 2.14.2，配套服务端版本为 1.5.0。早期版本的安装包及校验清单由两个仓库提供。本轮统一仓库使用独立发布标签 `2.14.2-api`，保留 2.14.2 和 1.5.0。
 
-- 服务端元数据：`SimpleTranslatorCS.csproj` 的 `<Version>`，`ModMetadata` 从程序集读取。
+- 服务端元数据：`Server/SimpleTranslatorCS.csproj` 的 `<Version>`，`ModMetadata` 从程序集读取。
 - 客户端插件版本：`ConfigurationManagerZhCnPlugin.cs` 的 `PluginVersion`。
 - 客户端程序集版本取自 `src/Properties/AssemblyInfo.cs` 的 `AssemblyVersion`、`AssemblyFileVersion`，当前为 `2.14.2.0`。
 - 网页程序集版本取自 `tools/web-workbench/WebWorkbench.csproj` 的 `<Version>`。
-- 客户端使用 `tools/package_client_release.py` 打包。服务端使用服务端项目的 `tools/package_release.py`。脚本读取现有源码版本并生成文件名。
+- 客户端使用 `tools/package_client_release.py` 打包。服务端使用`Server/tools/package_release.py`。整套发布使用 `tools/package_suite.py`。脚本读取现有源码版本并生成文件名。
 
 后续接手本项目的维护者或 AI 助手应先遵循本约定。只有用户明确指定或授权更改版本号时，才修改上述数字。

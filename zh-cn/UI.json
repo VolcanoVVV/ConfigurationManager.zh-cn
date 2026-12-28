@@ -25,9 +25,35 @@
   "Disabled": "停用",
   "$BetterBepInEx": {
     "Mod Settings": "模组设置",
+    "Undo {0}  (Ctrl+Z)": "撤销 {0}  (Ctrl+Z)",
+    "Redo {0}  (Ctrl+Y)": "重做 {0}  (Ctrl+Y)",
+    "Undid {0}.": "已撤销 {0}。",
+    "Redid {0}.": "已重做 {0}。",
+    "{0} settings": "{0} 项设置",
+    "in {0} mods": "涉及 {0} 个模组",
+    "used by {0} settings": "由 {0} 项设置共用",
+    "Num {0}": "小键盘 {0}",
+    "Mouse {0}": "鼠标 {0}",
+    "\"{0}\" is not a valid value for {1}.": "「{0}」不是「{1}」的有效值。",
+    "Kept {0}.": "已保留 {0}。",
+    "{0} is not one of the keys {1} accepts.": "「{1}」不支持按键 {0}。",
+    "{0} is now {1}.": "「{0}」已改为 {1}。",
+    "reset {0}": "重置 {0}",
+    "Reset {0}. Ctrl+Z undoes it.": "已重置 {0}。按 Ctrl+Z 可撤销。",
+    "Back to {0}": "恢复为 {0}",
+    "Same key as {0} › {1}": "与 {0} › {1} 使用同一按键",
+    "(+{0} more)": "（另有 {0} 项）",
+    "No screenshot: {0}.": "截图失败，{0}。",
+    "Saved as {0} pictures in {1}, opened for you.": "已保存 {0} 张图片并打开文件夹 {1}。",
+    "Screenshot copied: paste it with Ctrl+V. Also saved in {0}.": "截图已复制，可按 Ctrl+V 粘贴。文件已保存至 {0}。",
+    "Screenshot saved in {0}.": "截图已保存至 {0}。",
+    "{0} changed from default (marked with a bar).": "{0} 项已修改（以色条标记）。",
+    "{0} advanced not shown.": "未显示 {0} 项高级设置。",
+    "Default: {0}": "默认值：{0}",
     "Translation Workbench": "汉化工作台",
     "Close Workbench": "收起汉化工作台",
     "Workbench": "汉化工作台",
+    "Appearance": "外观",
     "Hide Workbench": "收起工作台",
     "Capture Text": "鼠标抓取",
     "Stop Capturing": "结束抓取",
@@ -175,6 +201,16 @@
   },
   "$Settings": {
     "com.mybutthasarash.betterbepinex": {
+      "[General]Language": {
+        "Category": "常规",
+        "DispName": "菜单语言",
+        "Description": "Auto 优先使用已安装的语言包，未安装时跟随汉化工作台。选择 English 可保留英文菜单。修改后重启游戏生效。"
+      },
+      "[General]Ignore F13 when binding keys": {
+        "Category": "常规",
+        "DispName": "绑定按键时忽略 F13",
+        "Description": "避免录屏或叠加层工具误触发 F13。需要绑定真实的 F13 键时可关闭此项。"
+      },
       "[General]Use the new menu": {
         "Category": "常规",
         "DispName": "使用新菜单",

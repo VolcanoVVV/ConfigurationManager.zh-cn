@@ -24,7 +24,9 @@ namespace ConfigurationManagerZhCn
         {
             if (provider.ApiKeyRequired && string.IsNullOrWhiteSpace(apiKey))
                 throw new InvalidOperationException("填写 API 密钥后可自动获取模型，或直接手动输入模型 ID。");
+#if !NET5_0_OR_GREATER
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+#endif
             return TranslationFoundation.AiModelCatalog.GetAsync(endpoint, apiKey, provider.AnthropicAuthentication,
                 json => ((JObject.Parse(json)["data"] as JArray) ?? new JArray()).OfType<JObject>()
                     .Where(item => item["id"]?.Type == JTokenType.String).Select(item => (string)item["id"]).ToArray(), token, refresh: refresh);
@@ -50,33 +52,52 @@ namespace ConfigurationManagerZhCn
             if (provider.AppIdRequired && string.IsNullOrWhiteSpace(appId))
                 throw new InvalidOperationException(provider.Name + " 需要应用 ID。");
 
+#if !NET5_0_OR_GREATER
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+#endif
             var result = new TranslationResult();
+            if (provider.Name == "百度翻译" && items.Any(item => item.Source.Length > 1000))
+                throw new InvalidOperationException("百度翻译单条上限为 1000 字符，请移除超长条目后再试。");
+            if (provider.Name == "百度翻译" || provider.Name == "有道翻译" || provider.Name == "LibreTranslate")
+                batchSize = 1;
             var batches = Batch(items, Math.Max(1, Math.Min(50, batchSize))).ToList();
             var completed = 0;
             foreach (var batch in batches)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 IList<string> translated;
-                if (provider.Name == "Microsoft Translator")
-                    translated = await TranslateMicrosoftAsync(batch, endpoint, apiKey, region, sourceLanguage,
-                        targetLanguage, timeoutSeconds, cancellationToken).ConfigureAwait(false);
-                else if (provider.Name == "DeepL")
-                    translated = await TranslateDeepLAsync(batch, endpoint, apiKey, sourceLanguage,
-                        targetLanguage, timeoutSeconds, cancellationToken).ConfigureAwait(false);
-                else if (provider.Name == "百度翻译" || provider.Name == "有道翻译")
-                    translated = await TranslateChineseProviderAsync(batch, provider.Name, endpoint, appId, apiKey,
-                        sourceLanguage, targetLanguage, timeoutSeconds, cancellationToken).ConfigureAwait(false);
-                else if (provider.Name == "Google Translate")
-                    translated = await TranslateGoogleAsync(batch, endpoint, apiKey, sourceLanguage,
-                        targetLanguage, timeoutSeconds, cancellationToken).ConfigureAwait(false);
-                else if (provider.Name == "LibreTranslate")
-                    translated = await TranslateLibreAsync(batch, endpoint, apiKey, sourceLanguage,
-                        targetLanguage, timeoutSeconds, cancellationToken).ConfigureAwait(false);
-                else throw new InvalidOperationException("尚未支持的机翻协议：" + provider.Name);
+                try
+                {
+                    if (provider.Name == "Microsoft Translator")
+                        translated = await TranslateMicrosoftAsync(batch, endpoint, apiKey, region, sourceLanguage,
+                            targetLanguage, timeoutSeconds, cancellationToken).ConfigureAwait(false);
+                    else if (provider.Name == "DeepL")
+                        translated = await TranslateDeepLAsync(batch, endpoint, apiKey, sourceLanguage,
+                            targetLanguage, timeoutSeconds, cancellationToken).ConfigureAwait(false);
+                    else if (provider.Name == "百度翻译" || provider.Name == "有道翻译")
+                        translated = await TranslateChineseProviderAsync(batch, provider.Name, endpoint, appId, apiKey,
+                            sourceLanguage, targetLanguage, timeoutSeconds, cancellationToken).ConfigureAwait(false);
+                    else if (provider.Name == "Google Translate")
+                        translated = await TranslateGoogleAsync(batch, endpoint, apiKey, sourceLanguage,
+                            targetLanguage, timeoutSeconds, cancellationToken).ConfigureAwait(false);
+                    else if (provider.Name == "LibreTranslate")
+                        translated = await TranslateLibreAsync(batch, endpoint, apiKey, sourceLanguage,
+                            targetLanguage, timeoutSeconds, cancellationToken).ConfigureAwait(false);
+                    else throw new InvalidOperationException("尚未支持的机翻协议：" + provider.Name);
 
-                if (translated.Count != batch.Count)
-                    throw new InvalidOperationException("机翻接口返回的译文数量与请求不一致。");
+                    if (translated.Count != batch.Count)
+                        throw new InvalidOperationException("机翻接口返回的译文数量与请求不一致。");
+                }
+                catch (Exception ex) when (result.Values.Count != 0 && !cancellationToken.IsCancellationRequested &&
+                    (ex is HttpRequestException || ex is TimeoutException || ex is InvalidOperationException ||
+                     ex is JsonException || ex is OperationCanceledException))
+                {
+                    // The web caller may span multiple supplier requests. Return prior successes
+                    // without retrying any potentially billed requests or exposing response bodies.
+                    result.StopReason = "机翻中断。已保留完成项，请核对剩余条目，已发出的请求可能计费。";
+                    RejectBatch(result, items.Skip(completed), result.StopReason);
+                    break;
+                }
                 for (var index = 0; index < batch.Count; index++)
                 {
                     try { result.Values[batch[index].Id] = TranslationSafety.Validate(translated[index], batch[index]); }
@@ -149,7 +170,9 @@ namespace ConfigurationManagerZhCn
             if (provider.ApiKeyRequired && string.IsNullOrWhiteSpace(apiKey))
                 throw new InvalidOperationException(provider.Name + " 需要 API 密钥。");
 
+#if !NET5_0_OR_GREATER
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+#endif
             var result = new TranslationResult();
             var completed = 0;
             var groups = items.GroupBy(TranslationSafety.ContentKey, StringComparer.Ordinal).ToList();
@@ -161,13 +184,13 @@ namespace ConfigurationManagerZhCn
             foreach (var item in unique)
             {
                 string cached;
-                lock (CacheSync) AiCache.TryGetValue(profile + "|" + TranslationSafety.ContentKey(item) + "|" + options.Glossary.Reference(new[] { item.Source }, targetLanguage, options.GlossaryBudget), out cached);
+                lock (CacheSync) AiCache.TryGetValue(profile + "|" + TranslationSafety.ContentKey(item) + "|" + options.Glossary.Reference(new[] { item.Source }, targetLanguage, options.GlossaryBudget, gameText), out cached);
                 if (cached == null) { pending.Add(item); continue; }
                 foreach (var copy in copies[item.Id]) { result.Values[copy.Id] = cached; completed++; }
             }
             if (progress != null) progress(completed, items.Count);
             var inputBudget = AiInputBudget(maxInputCharacters, targetLanguage, extraPrompt, gameText);
-            if (options.Glossary.Reference(pending.Select(item => item.Source), targetLanguage, options.GlossaryBudget).Length > 0)
+            if (options.Glossary.Reference(pending.Select(item => item.Source), targetLanguage, options.GlossaryBudget, gameText).Length > 0)
                 inputBudget = Math.Max(1, inputBudget - options.GlossaryBudget);
             foreach (var batch in BatchByInputSize(pending, Math.Max(1, Math.Min(60, batchSize)),
                 inputBudget))
@@ -181,13 +204,23 @@ namespace ConfigurationManagerZhCn
                     continue;
                 }
                 TranslationResult batchResult;
-                try { batchResult = await TranslateAiBatchResilientAsync(batch, provider, endpoint, model, apiKey,
-                    targetLanguage, extraPrompt, gameText, timeoutSeconds, Math.Max(0, Math.Min(3, retryCount)),
-                    cancellationToken, activity, 0, options).ConfigureAwait(false); }
-                catch (TranslationFoundation.PaidApiLimitException ex)
+                try
                 {
-                    RejectBatch(result, items.Where(item => !result.Values.ContainsKey(item.Id)), ex.Message);
-                    result.StopReason = ex.Message;
+                    // A failed response does not prove the provider did not bill us.
+                    batchResult = await TranslateAiBatchAsync(batch, provider, endpoint, model, apiKey,
+                        targetLanguage, extraPrompt, gameText, timeoutSeconds, cancellationToken, activity, options).ConfigureAwait(false);
+                    if (batchResult.Values.Count == 0)
+                        batchResult.StopReason = "本批无有效结果，已停止后续付费请求。";
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+                catch (Exception ex) when (ex is TranslationFoundation.PaidApiLimitException || ex is HttpRequestException ||
+                    ex is TimeoutException || ex is TranslationValidationException || ex is JsonException || ex is OperationCanceledException)
+                {
+                    var error = ex is JsonException ? "接口返回了无效 JSON。" :
+                        ex is TranslationHttpException http && http.PayloadTooLarge ? "请求过大，请缩小批次。" :
+                        ex is HttpRequestException && !(ex is TranslationHttpException) ? "网络请求失败。" : ex.Message;
+                    result.StopReason = error + " 已停止后续请求，未自动重发。";
+                    RejectBatch(result, items.Where(item => !result.Values.ContainsKey(item.Id)), result.StopReason);
                     break;
                 }
                 var translated = batchResult.Values;
@@ -199,12 +232,12 @@ namespace ConfigurationManagerZhCn
                     if (AiCache.Count + batch.Count > 10000) AiCache.Clear();
                     foreach (var item in batch)
                         if (translated.ContainsKey(item.Id))
-                            AiCache[profile + "|" + TranslationSafety.ContentKey(item) + "|" + options.Glossary.Reference(new[] { item.Source }, targetLanguage, options.GlossaryBudget)] = translated[item.Id];
+                            AiCache[profile + "|" + TranslationSafety.ContentKey(item) + "|" + options.Glossary.Reference(new[] { item.Source }, targetLanguage, options.GlossaryBudget, gameText)] = translated[item.Id];
                 }
                 foreach (var pair in translated)
                     foreach (var item in copies[pair.Key])
                     {
-                        result.Values[item.Id] = TranslationSafety.Validate(pair.Value, item);
+                        result.Values[item.Id] = TranslationSafety.ValidateAiValue(pair.Value, item, TranslationSafety.IsChineseTarget(targetLanguage));
                     }
                 if (translated.Count > 0) options.Checkpoint?.Invoke(result);
                 completed += batch.Sum(item => copies[item.Id].Count);
@@ -227,133 +260,9 @@ namespace ConfigurationManagerZhCn
             return Math.Max(256, Math.Max(1000, Math.Min(60000, maxInputCharacters)) - promptCharacters - 128);
         }
 
-        private static async Task<TranslationResult> TranslateAiBatchResilientAsync(
-            IList<TranslationWorkItem> items,
-            TranslationProviderDefinition provider,
-            string endpoint,
-            string model,
-            string apiKey,
-            string targetLanguage,
-            string extraPrompt,
-            bool gameText,
-            int timeoutSeconds,
-            int retryCount,
-            CancellationToken cancellationToken,
-            Action<TranslationActivity> activity,
-            int splitDepth,
-            AiExecutionOptions options)
-        {
-            var result = new TranslationResult();
-            Exception lastError = null;
-            for (var attempt = 0; attempt <= retryCount; attempt++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                try
-                {
-                    return await TranslateAiBatchAsync(items, provider, endpoint, model, apiKey,
-                        targetLanguage, extraPrompt, gameText, timeoutSeconds, cancellationToken, activity, options).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-                catch (TranslationValidationException ex)
-                {
-                    lastError = ex;
-                    break;
-                }
-                catch (TranslationHttpException ex)
-                {
-                    if (ex.StatusCode == HttpStatusCode.Unauthorized || ex.StatusCode == HttpStatusCode.Forbidden ||
-                        ex.StatusCode == HttpStatusCode.NotFound)
-                        throw;
-                    if (ex.PayloadTooLarge)
-                        return await SplitOrRejectAiBatchAsync(items, provider, endpoint, model, apiKey, targetLanguage,
-                            extraPrompt, gameText, timeoutSeconds, retryCount, ex, cancellationToken, activity, splitDepth, options).ConfigureAwait(false);
-                    if ((int)ex.StatusCode >= 400 && (int)ex.StatusCode < 500 && !IsTransient(ex.StatusCode))
-                        throw;
-                    lastError = ex;
-                    if (!IsTransient(ex.StatusCode) || attempt == retryCount) break;
-                }
-                catch (TimeoutException ex)
-                {
-                    lastError = ex;
-                    break; // The provider may already have billed the original request.
-                }
-                catch (HttpRequestException ex)
-                {
-                    lastError = ex;
-                    break;
-                }
-                catch (JsonException)
-                {
-                    lastError = new InvalidOperationException("AI 接口响应外层 JSON 无法解析。");
-                    break;
-                }
-
-                activity?.Invoke(new TranslationActivity { Items = items, Phase = "接口限流或服务异常，等待重试 " + (attempt + 1) });
-                await Task.Delay(TimeSpan.FromMilliseconds(1000 * (attempt + 1)), cancellationToken).ConfigureAwait(false);
-            }
-
-            RejectBatch(result, items, lastError == null ? "AI 请求失败。" : lastError.Message);
-            return result;
-        }
-
-        private static async Task<TranslationResult> SplitOrRejectAiBatchAsync(
-            IList<TranslationWorkItem> items,
-            TranslationProviderDefinition provider,
-            string endpoint,
-            string model,
-            string apiKey,
-            string targetLanguage,
-            string extraPrompt,
-            bool gameText,
-            int timeoutSeconds,
-            int retryCount,
-            Exception error,
-            CancellationToken cancellationToken,
-            Action<TranslationActivity> activity,
-            int splitDepth,
-            AiExecutionOptions options)
-        {
-            if (items.Count <= 1 || splitDepth >= 2)
-            {
-                var rejected = new TranslationResult();
-                RejectBatch(rejected, items, error.Message);
-                return rejected;
-            }
-
-            var split = Math.Max(1, items.Count / 2);
-            var left = await TranslateAiBatchResilientAsync(items.Take(split).ToList(), provider, endpoint, model, apiKey,
-                targetLanguage, extraPrompt, gameText, timeoutSeconds, retryCount, cancellationToken, activity, splitDepth + 1, options).ConfigureAwait(false);
-            if (!string.IsNullOrEmpty(left.StopReason)) { RejectBatch(left, items.Skip(split), left.StopReason); return left; }
-            try
-            {
-                var right = await TranslateAiBatchResilientAsync(items.Skip(split).ToList(), provider, endpoint, model, apiKey,
-                    targetLanguage, extraPrompt, gameText, timeoutSeconds, retryCount, cancellationToken, activity, splitDepth + 1, options).ConfigureAwait(false);
-                Merge(left, right);
-                left.StopReason = right.StopReason;
-            }
-            catch (Exception ex) when (!(ex is OperationCanceledException))
-            {
-                left.StopReason = ex.Message;
-                RejectBatch(left, items.Skip(split), ex.Message);
-            }
-            return left;
-        }
-
-        private static void Merge(TranslationResult target, TranslationResult source)
-        {
-            foreach (var pair in source.Values) target.Values[pair.Key] = pair.Value;
-            foreach (var pair in source.Failures) target.Failures[pair.Key] = pair.Value;
-        }
-
         private static void RejectBatch(TranslationResult result, IEnumerable<TranslationWorkItem> items, string message)
         {
-            foreach (var item in items) result.Failures[item.Id] = message;
-        }
-
-        private static bool IsTransient(HttpStatusCode statusCode)
-        {
-            var code = (int)statusCode;
-            return code == 429 || code >= 500;
+            foreach (var item in items) if (!result.Failures.ContainsKey(item.Id)) result.Failures[item.Id] = message;
         }
 
         private static bool LooksLikePayloadTooLarge(HttpStatusCode statusCode, string responseBody)
@@ -533,10 +442,16 @@ namespace ConfigurationManagerZhCn
                         item.Field + ":" + (item.EntryKey ?? item.EnumMember ?? string.Empty);
                     if (item.PluginGuid != items[0].PluginGuid) row["plugin"] = item.PluginName ?? item.PluginGuid;
                 }
+                if (item.Kind == "Custom") row["context"] = "Custom:" + item.EntryKey;
+                if (item.EntryKey != null && item.EntryKey.StartsWith("@", StringComparison.Ordinal))
+                    row["context"] = item.Field ?? item.Kind; // Never send local config file identities.
+                if (item.EnumType != null) row["enumType"] = item.EnumType;
+                if (item.ValueType != null) row["valueType"] = item.ValueType;
+                if (item.GameDomain != null) row["domain"] = item.GameDomain;
                 if (!string.IsNullOrWhiteSpace(item.OriginalSection)) row["section"] = item.OriginalSection;
                 if (item.Kind == "Plugin" && !string.IsNullOrWhiteSpace(item.BriefDescription))
                     row["description"] = item.BriefDescription;
-                if (item.Field == "DispName" && item.EntryKey != null)
+                if ((item.Field == "DispName" || item.Kind == "Custom") && item.EntryKey != null)
                 {
                     string descriptionId;
                     if (descriptions.TryGetValue(item.PluginGuid + "\0" + item.EntryKey, out descriptionId)) row["descriptionId"] = descriptionId;
@@ -550,7 +465,7 @@ namespace ConfigurationManagerZhCn
                 : titleOnly
                     ? TranslationSafety.BuildPluginTitlePrompt(targetLanguage, extraPrompt)
                     : TranslationSafety.BuildPrompt(targetLanguage, extraPrompt);
-            systemPrompt += options.Glossary.Reference(items.Select(item => item.Source), targetLanguage, options.GlossaryBudget);
+            systemPrompt += options.Glossary.Reference(items.Select(item => item.Source), targetLanguage, options.GlossaryBudget, gameText);
             var payload = JObject.FromObject(TranslationFoundation.TranslationRequestPolicy.Parameters(endpoint, model.Trim(),
                 options.Adapter, options.Reasoning, options.MaxOutputTokens, options.JsonOutput));
             payload["model"] = model.Trim();
@@ -563,6 +478,17 @@ namespace ConfigurationManagerZhCn
                 };
 
             var body = payload.ToString(Formatting.None);
+            var digest = TranslationSafety.Hash(endpoint + "\n" + body);
+            cancellationToken.ThrowIfCancellationRequested();
+            string[] saved;
+            lock (options.CompletedPayloads) options.CompletedPayloads.TryGetValue(digest, out saved);
+            if (saved != null)
+            {
+                var reused = new TranslationResult();
+                for (var index = 0; index < items.Count; index++)
+                    reused.Values[items[index].Id] = TranslationSafety.ValidateAiValue(saved[index], items[index], TranslationSafety.IsChineseTarget(targetLanguage));
+                return reused;
+            }
             if (options.RequestDelayMs > 0) await Task.Delay(Math.Max(0, Math.Min(10000, options.RequestDelayMs)), cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             var reserved = options.Budget.Reserve(options.MaxRequests, options.MaxReportedTokens, options.MaxOutputTokens, body);
@@ -589,6 +515,8 @@ namespace ConfigurationManagerZhCn
                         throw new TranslationValidationException("AI 接口响应缺少文本 content 字段。");
                     var parsed = TranslationSafety.ParsePartialResponse((string)content, idMap, targetLanguage);
                     successful = parsed.Values.Count > 0;
+                    if (parsed.Values.Count == items.Count)
+                        lock (options.CompletedPayloads) options.CompletedPayloads[digest] = items.Select(item => parsed.Values[item.Id]).ToArray();
                     return parsed;
                 }
             }
@@ -683,7 +611,8 @@ namespace ConfigurationManagerZhCn
         {
             return (item.Source ?? string.Empty).Length + (item.Field ?? string.Empty).Length +
                 (item.Field == "Category" ? 0 : (item.EntryKey ?? item.EnumMember ?? string.Empty).Length) +
-                (item.OriginalSection?.Length ?? 0) + (item.BriefDescription?.Length ?? 0) + 80;
+                (item.OriginalSection?.Length ?? 0) + (item.BriefDescription?.Length ?? 0) +
+                (item.GameDomain?.Length ?? 0) + (item.ValueType?.Length ?? 0) + (item.EnumType?.Length ?? 0) + 80;
         }
 
         private static string AppendLanguageQuery(string endpoint, string sourceLanguage, string targetLanguage)

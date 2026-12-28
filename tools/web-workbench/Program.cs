@@ -98,7 +98,7 @@ var app = builder.Build();
 app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(15) });
 var browserTabs = new BrowserTabs();
 var work = new SemaphoreSlim(1);
-var apiConsent = new WebApiConsent();
+var apiConsent = new WebApiConsent(new ApiUseNotice(files.DirectoryPath));
 var aiStopLock = new object();
 var aiStop = new CancellationTokenSource();
 var cache = new Dictionary<string, (DateTime Stamp, long Length, JObject Snapshot)>();
@@ -252,7 +252,7 @@ app.MapPost("/api/cfg/preview", async (HttpContext context) =>
 {
     var plan = ReadCfg(await Body(context));
     return Results.Json(new { plan.Guid, plan.Name, plan.SkippedTypes,
-        items = plan.Items.Select(item => new { item.Id, item.Source, field = item.Field ?? item.Kind, section = item.OriginalSection }) });
+        items = plan.Items.Select(item => new { item.Id, item.Source, manualOnly = !item.CanRequest(ai: true), eligibility = item.Decision.Reason, field = item.Field ?? item.Kind, section = item.OriginalSection }) });
 });
 app.MapPost("/api/cfg/export", async (HttpContext context) =>
 {
@@ -286,6 +286,7 @@ app.MapPost("/api/cfg/translate", async (HttpContext context) =>
         throw new InputError("每次可翻译 1 至 120 个字段。");
     var selected = new HashSet<string>(ids.Values<string>(), StringComparer.Ordinal);
     var items = plan.Items.Where(item => selected.Contains(item.Id)).ToArray();
+    if (items.Any(item => !item.CanRequest(ai: true))) throw new InputError("所选配置包含受保护字段。");
     if (items.Length != ids.Count) throw new InputError("选中项已变化，请重新读取 CFG。");
     var provider = aiPresets.FirstOrDefault(item => item.Id == (string)body["provider"])
         ?? throw new InputError("请选择预设供应商。");
@@ -311,7 +312,16 @@ app.MapGet("/api/server-connection", () =>
     var connection = ServerConnection();
     if ((bool?)connection?["direct"] == true)
         return Json(connection);
-    return Results.Json(new { id = (string)connection?["id"], locked = (bool?)connection?["locked"] == true });
+    var result = new JObject { ["id"] = (string)connection?["id"], ["locked"] = (bool?)connection?["locked"] == true };
+    if (SourceIndexStatus.Read(connection, true) is { } index)
+    {
+        var status = index.ToJson();
+        status["blocked"] = !index.Ready || (bool?)connection["sourceIndex"]["blocked"] == true;
+        if (index.Ready && (bool)status["blocked"])
+            status["message"] = "目录已更新，请在 F12 刷新网页服务端快照并核对草稿。";
+        result["sourceIndex"] = status;
+    }
+    return Json(result);
 });
 app.MapPost("/api/direct/probe", async (HttpContext context) =>
 {
@@ -333,11 +343,13 @@ app.MapPost("/api/direct/connect", async (HttpContext context) =>
 });
 app.MapPost("/api/direct/refresh", async (HttpContext context) =>
 {
+    var body = await Body(context);
     await RunServerOperation(context, async token =>
     {
         var connection = RequireDirect();
-        var snapshot = await connection.FetchSnapshotAsync(token);
-        lock (sync) connection.Snapshot = snapshot;
+        var snapshot = body["indexSession"] == null ? await connection.FetchSnapshotAsync(token)
+            : await connection.PollIndexAsync(Text(body, "indexSession", 32), token);
+        if (snapshot != null) lock (sync) connection.Snapshot = snapshot;
     });
     return Results.NoContent();
 });
@@ -349,6 +361,47 @@ app.MapPost("/api/direct/disconnect", async (HttpContext context) =>
         return Task.CompletedTask;
     });
     return Results.NoContent();
+});
+app.MapPost("/api/direct/pending", async (HttpContext context) =>
+{
+    var body = await Body(context);
+    JObject result = null;
+    await RunServerOperation(context, async token =>
+    {
+        var connection = RequireReviewSession(body);
+        result = await connection.PendingAsync(Number(body, "page", 1, 1, 1000), token);
+    });
+    return Json(result);
+});
+app.MapPost("/api/direct/decision", async (HttpContext context) =>
+{
+    var body = await Body(context);
+    JObject result = null;
+    await RunServerOperation(context, async token =>
+    {
+        var connection = RequireReviewSession(body);
+        if (body["approve"]?.Type != JTokenType.Boolean) throw new InputError("请明确选择批准或拒绝。");
+        var approve = (bool)body["approve"];
+        result = await connection.DecideAsync(Text(body, "submissionId", 32), approve, Text(body, "translation", 50000), token);
+        if (!approve) return;
+        // Never retry an accepted decision just because the follow-up refresh failed.
+        try
+        {
+            var snapshot = await connection.FetchSnapshotAsync(token);
+            if (snapshot != null) lock (sync) connection.Snapshot = snapshot;
+            else result["refreshRequired"] = true;
+        }
+        catch (Exception ex) when (ex is InputError or HttpRequestException or IOException or JsonException or OperationCanceledException)
+        {
+            lock (sync) if (connection.Snapshot != null)
+            {
+                connection.Snapshot["serverRevision"] = null;
+                connection.Snapshot["revision"] = Guid.NewGuid().ToString("N");
+            }
+            result["refreshRequired"] = true;
+        }
+    });
+    return Json(result);
 });
 app.MapPost("/api/direct/publish", async (HttpContext context) =>
 {
@@ -369,13 +422,15 @@ app.MapPost("/api/direct/publish", async (HttpContext context) =>
             // Revalidate the saved draft against the live workspace before sending it.
             foreach (var (edit, row) in Select(snapshot, new JObject { ["edits"] = edits }, 30, needText: true))
                 if ((string)edit["source"] != (string)row["source"])
-                    throw new InputError("草稿原文已变化，请重新拉取。");
+                    throw new InputError("草稿原文已变化，请刷新可翻译文本再核对。");
         }
         var published = await connection.PublishAsync((string)connection.Snapshot["serverRevision"], (string)draft["layer"], (JArray)draft["edits"], token);
         var count = (int)published["saved"];
         var restart = (bool?)published["restartRequired"] == true;
-        var detail = "服务端已保存 " + count + " 条译文。" + (restart ? "部分内容需重启服务端。" :
-            (bool?)published["liveApplied"] == true ? "已热加载。" : "如未显示，请在服务端检查加载状态。");
+        var detail = "服务端已保存 " + count + " 条译文。";
+        if ((bool?)published["liveApplied"] == true) detail += "可热更新的内容已在服务端生效。";
+        if (restart) detail += "部分内容需重启 SPT 服务端后生效。";
+        else if ((bool?)published["liveApplied"] != true) detail += "请检查服务端译文加载状态。";
         if (published["activeFiles"] is JArray savedFiles)
             detail += " 文件 " + string.Join("、", savedFiles.Values<string>());
         lock (sync)
@@ -384,7 +439,7 @@ app.MapPost("/api/direct/publish", async (HttpContext context) =>
             var ids = ((JArray)draft["edits"]).Select(item => (string)item["id"]).ToHashSet(StringComparer.Ordinal);
             var updated = (JObject)connection.Snapshot.DeepClone();
             updated["rows"] = new JArray(rows.Where(row => !ids.Contains((string)row["id"])));
-            // A manual refresh is required before the next commit.
+            // Require a refreshed server revision before the next commit.
             updated["revision"] = Guid.NewGuid().ToString("N");
             updated["serverRevision"] = null;
             connection.Snapshot = updated;
@@ -478,14 +533,14 @@ app.MapGet("/api/{domain}/catalog", (HttpRequest request, string domain, string 
             "updates" => HasTranslation(row, "change"),
             _ => true
         }) &&
-        (!missing || !new[] { "manual", "ai", "machine" }.Any(layer => !string.IsNullOrWhiteSpace((string)row[layer]))) &&
+        (!missing || domain == "server" || !new[] { "manual", "ai", "machine" }.Any(layer => !string.IsNullOrWhiteSpace((string)row[layer]))) &&
         (q.Length == 0 || new[] { "name", "group", "source", "previousSource", "manual", "ai", "machine", "context", "id" }
             .Any(key => ((string)row[key] ?? "").Contains(q, StringComparison.OrdinalIgnoreCase)))).ToArray();
     if (request.Query["selection"] == "matching")
     {
         if (request.Query["revision"] != (string)snapshot["revision"])
             throw new InputError("原文快照已变化，请刷新后再跨页选择。");
-        var selectable = filtered.Where(row => (bool?)row["removed"] != true).ToArray();
+        var selectable = filtered.Where(row => (bool?)row["removed"] != true && AutomaticRow(row, domain, request.Query["mode"] != "machine")).ToArray();
         if (selectable.Length > 12000) throw new InputError("匹配条目超过 12,000 条，请先缩小来源或搜索范围。");
         return Json(new JObject { ["rows"] = new JArray(selectable.Select(row => new JObject
         {
@@ -506,24 +561,35 @@ app.MapGet("/api/{domain}/catalog", (HttpRequest request, string domain, string 
         ["available"] = true, ["revision"] = snapshot["revision"], ["capturedAt"] = snapshot["capturedAt"], ["group"] = group,
         ["updateBasis"] = snapshot["updateBasis"], ["draftVersion"] = snapshot["draftVersion"],
         ["groups"] = JArray.FromObject(groups), ["fields"] = new JArray(candidates.Select(row => (string)row["field"] ?? "").Distinct().OrderBy(value => value)),
-        ["rows"] = new JArray(pageRows.Select(SelectableRow)), ["total"] = filtered.Length, ["pageTotal"] = pageTotal, ["page"] = page, ["size"] = size,
+        ["rows"] = new JArray(pageRows.Select(row => SelectableRow(row, domain))), ["total"] = filtered.Length, ["pageTotal"] = pageTotal, ["page"] = page, ["size"] = size,
         ["previewRows"] = preview ? new JArray(inGroup.Where(row => visibleUnits.Contains(PreviewUnit(row)) ||
-            ((string)row["id"] == "plugin-name" && visibleGroups.Contains((string)row["group"]))).Select(SelectableRow)) : null
+            ((string)row["id"] == "plugin-name" && visibleGroups.Contains((string)row["group"]))).Select(row => SelectableRow(row, domain))) : null
     });
 });
 app.MapPost("/api/{domain}/selection-resolve", async (HttpContext context, string domain) =>
 {
     var body = await Body(context);
     var snapshot = RequireRevision(domain, body);
-    if (body["edits"] is not JArray { Count: >= 1 and <= 30 } edits || edits.Any(item => item is not JObject))
+    var recheck = domain == "server" && (bool?)body["recheck"] == true;
+    if (body["edits"] is not JArray { Count: >= 1 } edits || edits.Count > (recheck ? 1000 : 30) || edits.Any(item => item is not JObject))
         throw new InputError("每批请选择 1 至 30 条文本。");
     var requested = edits.OfType<JObject>().ToDictionary(RowKey);
     var current = Rows(snapshot).Where(row => requested.ContainsKey(RowKey(row))).ToDictionary(RowKey);
+    if (recheck)
+    {
+        var matches = current.Values.Where(row =>
+        {
+            var edit = requested[RowKey(row)];
+            return edit["stamp"] != null ? (string)edit["stamp"] == SelectionStamp(row) :
+                (string)edit["source"] == (string)row["source"] && (string)edit["context"] == (string)row["context"];
+        });
+        return Results.Json(new { rows = matches.Select(row => new { id = (string)row["id"], group = (string)row["group"] }) });
+    }
     var rows = edits.OfType<JObject>()
         .Select(edit => current.TryGetValue(RowKey(edit), out var row) && (string)edit["stamp"] == SelectionStamp(row) ? row : null)
         .Where(row => row != null).ToArray();
     RequireDraftVersion(domain, snapshot, rows.Select(row => (string)row["group"]).Distinct(StringComparer.Ordinal).Skip(1).Any());
-    return Json(new JObject { ["rows"] = new JArray(rows.Select(SelectableRow)) });
+    return Json(new JObject { ["rows"] = new JArray(rows.Select(row => SelectableRow(row, domain))) });
 });
 app.MapGet("/api/{domain}/draft", (string domain) =>
 {
@@ -543,6 +609,39 @@ app.MapGet("/api/{domain}/status", (string domain) =>
         receiptDetail = (string)receipt?["detail"]
     });
 });
+// Keep the browser's original JSON until duplicate IDs and protected tokens have been checked.
+app.MapPost("/api/{domain}/exchange", async (HttpContext context, string domain) =>
+{
+    var body = await Body(context);
+    var snapshot = RequireRevision(domain, body);
+    var selected = Select(snapshot, body, 30, needText: false).ToDictionary(item => RowKey(item.Row));
+    var items = ((JArray)body["edits"]).OfType<JObject>()
+        .Select(edit => WorkItem(selected[RowKey(edit)].Row, (string)edit["id"], domain)).ToList();
+    CheckServerSnapshotConnection(domain, snapshot);
+    if (selected.Values.Any(item => !AutomaticRow(item.Row, domain))) throw new InputError("受保护或需核对的文本不参与自动导出。");
+    var ids = TranslationSafety.ExchangeIds(items, domain == "server", (string)snapshot["revision"]);
+    if (body["reply"] == null)
+        return Results.Json(new { prompt = TranslationSafety.ExchangePrompt(items, domain == "server", LoadWebGlossary(), ids) });
+    try
+    {
+        var entries = TranslationSafety.ReadResponse(Text(body, "reply", 500000), out var duplicates);
+        if (duplicates.Count != 0 || entries.Count == 0) throw new InputError("回填为空或包含重复 ID。");
+        var byId = Enumerable.Range(0, ids.Length).ToDictionary(i => ids[i], StringComparer.Ordinal);
+        var values = new JObject();
+        foreach (var pair in entries)
+        {
+            if (!byId.TryGetValue(pair.Key, out var index) || pair.Value.Type != JTokenType.String ||
+                ((string)pair.Value).Length > 4000) throw new InputError("回填 ID 与本批不符或译文无效，请核对本次导出的提示词。");
+            var item = items[index];
+            var text = (string)pair.Value;
+            if (domain == "f12") text = TranslationSafety.PreserveOuterFormatting(item.Source, text);
+            values["t" + (index + 1)] = TranslationSafety.Validate(text, item);
+        }
+        return Json(values);
+    }
+    catch (TranslationValidationException ex) { throw new InputError(ex.Message); }
+});
+
 app.MapPost("/api/{domain}/stage", async (HttpContext context, string domain) =>
 {
     var body = await Body(context);
@@ -572,8 +671,11 @@ app.MapPost("/api/{domain}/stage", async (HttpContext context, string domain) =>
                 {
                     var workItem = WorkItem(item.Row, "draft", domain);
                     var manual = domain == "f12" && layer == "manual";
+                    if (domain == "f12" && !manual && !AutomaticRow(item.Row, domain, layer == "ai") && !workItem.UnchangedKey(translated))
+                        throw new InputError("请使用人工层核对受保护的文本。");
                     if (manual) translated = TranslationSafety.PreserveOuterFormatting(workItem.Source, translated);
-                    translated = TranslationSafety.Validate(translated, workItem, manual);
+                    var apiDraft = domain == "server" && layer == "manual" && (string)body["workMode"] == "api";
+                    translated = layer == "ai" || apiDraft ? TranslationSafety.ValidateAiValue(translated, workItem) : TranslationSafety.Validate(translated, workItem, manual);
                 }
                 catch (TranslationValidationException ex) { throw new InputError(ex.Message); }
             }
@@ -581,7 +683,7 @@ app.MapPost("/api/{domain}/stage", async (HttpContext context, string domain) =>
             {
                 ["id"] = item.Row["id"], ["group"] = item.Row["group"], ["source"] = item.Row["source"],
                 ["name"] = item.Row["name"], ["field"] = item.Row["field"],
-                ["context"] = item.Row["context"], ["base"] = (string)item.Row[layer] ?? "", ["text"] = translated
+                ["context"] = item.Row["context"], ["semanticKey"] = item.Row["semanticKey"], ["base"] = (string)item.Row[layer] ?? "", ["text"] = translated
             });
         }
         CheckServerSnapshotConnection(domain, snapshot);
@@ -602,6 +704,7 @@ app.MapPost("/api/{domain}/translate", async (HttpContext context, string domain
     if (mode != "ai" && mode != "machine") throw new InputError("未知翻译方式。");
     var selected = Select(snapshot, body, 30, needText: false);
     RequireDraftVersion(domain, snapshot, selected.Select(item => (string)item.Row["group"]).Distinct(StringComparer.Ordinal).Skip(1).Any());
+    if (selected.Any(item => !AutomaticRow(item.Row, domain, mode == "ai"))) throw new InputError("受保护或需核对的文本请使用人工编辑。");
     var items = selected.Select((item, i) => WorkItem(item.Row, i.ToString(), domain)).ToArray();
     if (items.Sum(item => (long)item.Source.Length) > 30000)
         throw new InputError("本批原文超过 30,000 字符，请缩小范围。");
@@ -614,6 +717,12 @@ app.MapPost("/api/{domain}/translate", async (HttpContext context, string domain
     try
     {
         CheckServerSnapshotConnection(domain, snapshot);
+        if (domain == "server")
+        {
+            var status = ServerConnection()?["sourceIndex"];
+            if ((bool?)status?["blocked"] == true || (bool?)status?["ready"] == false)
+                throw new InputError("来源目录暂不可用。请等待索引完成并刷新后再开始翻译。");
+        }
         using var deadline = WebJobDeadline(context, mode == "ai");
         deadline.CancelAfter(TimeSpan.FromMinutes(4));
         TranslationResult result;
@@ -661,7 +770,7 @@ finally { await app.DisposeAsync(); }
 
 static void RequireDraftVersion(string domain, JObject snapshot, bool multipleGroups)
 {
-    if (domain == "f12" && multipleGroups && (int?)snapshot["draftVersion"] != WebWorkbenchFiles.F12DraftVersion)
+    if (domain == "f12" && multipleGroups && (int?)snapshot["draftVersion"] is not (2 or WebWorkbenchFiles.F12DraftVersion))
         throw new InputError("当前 F12 快照只支持单插件草稿。请选择一个插件，或升级 F12 汉化后在游戏里刷新快照。");
 }
 
@@ -684,6 +793,14 @@ void ReportStartupError(string message)
 void OpenBrowser(int browserPort)
 {
     using var browser = Process.Start(new ProcessStartInfo(WorkbenchLaunch.Origin(browserPort) + "/") { UseShellExecute = true });
+}
+
+DirectServerConnection RequireReviewSession(JObject body)
+{
+    var connection = RequireDirect();
+    if (!connection.CanReview || Text(body, "reviewSession", 32) != connection.ReviewSession)
+        throw new InputError("管理员连接已变化或不支持投稿审核，请重新加载待审列表。");
+    return connection;
 }
 
 DirectServerConnection RequireDirect()
@@ -712,7 +829,10 @@ JObject ServerConnection()
 {
     lock (sync)
         if (directServer != null)
-            return new JObject { ["id"] = directServer.Id, ["locked"] = false, ["direct"] = true, ["address"] = directServer.Address };
+            return new JObject { ["id"] = directServer.Id, ["locked"] = false, ["direct"] = true,
+                ["address"] = directServer.Address, ["fika"] = directServer.Fika,
+                ["indexSession"] = directServer.ReviewSession, ["sourceIndex"] = directServer.IndexInfo(),
+                ["reviewSession"] = directServer.CanReview ? directServer.ReviewSession : null };
     try { return files.ReadServerConnection(); }
     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidCastException or FormatException)
     {
@@ -748,7 +868,7 @@ void CheckServerSnapshotConnection(string domain, JObject snapshot)
     {
         if (directServer != null)
         {
-            if ((bool?)snapshot["direct"] != true || (string)snapshot["revision"] != (string)directServer.Snapshot["revision"] ||
+            if ((bool?)snapshot["direct"] != true || (string)snapshot["revision"] != (string)directServer.Snapshot?["revision"] ||
                 (string)snapshot["connection"] != directServer.Id)
                 throw new InputError("服务端连接或快照已变化，请重新加载。");
             return;
@@ -789,7 +909,7 @@ JObject RequireRevision(string domain, JObject body)
     return snapshot;
 }
 
-static object Preset(ProviderPreset item) => new { item.Id, item.Name, item.Model, item.AppIdRequired, item.TargetLanguage };
+static object Preset(ProviderPreset item) => new { item.Id, item.Name, item.Model, item.AppIdRequired, item.TargetLanguage, item.KeyRequired, item.Documentation, supportsJsonObject = TranslationRequestPolicy.SupportsJsonObject(item.Endpoint) };
 static IResult Json(JObject obj) => Results.Text(obj.ToString(Formatting.None), "application/json; charset=utf-8");
 static IEnumerable<JObject> Rows(JObject snap) => ((JArray)snap["rows"]).OfType<JObject>();
 static async Task<JObject> Body(HttpContext context)
@@ -834,10 +954,13 @@ async Task<(TranslationResult Result, string JobId, int Reused)> TranslateWebAi(
     var glossary = LoadWebGlossary();
     var inputLimit = Number(body, "input", 12000, 1000, 30000);
     var connectionId = domain == "server" ? (string)ServerConnection()?["id"] : null;
-    var identity = new JArray(provider, endpoint, model, reasoning, prompt, (string)body["revision"],
+    var outputLimit = Number(body, "output", 4096, 256, 16384);
+    var jsonOutput = TranslationRequestPolicy.SupportsJsonObject(endpoint) && (bool?)body["json"] != false;
+    var identity = new JArray(TranslationSafety.PromptVersion, TranslationRequestPolicy.Version, domain,
+        provider, endpoint, model, reasoning, prompt, outputLimit, jsonOutput, inputLimit, (string)body["revision"],
         connectionId,
         new JArray(items.OrderBy(item => item.Id, StringComparer.Ordinal).Select(item => new JArray(item.Id,
-            TranslationSafety.ContentKey(item), glossary.Reference(new[] { item.Source }, "简体中文", glossary.Budget(inputLimit))))));
+            TranslationSafety.ContentKey(item), glossary.Reference(new[] { item.Source }, "简体中文", glossary.Budget(inputLimit), domain == "server")))));
     var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity.ToString(Formatting.None))));
     var taskFiles = FilesFor(domain);
     var previous = taskFiles.Read(domain, "api-checkpoint");
@@ -850,7 +973,7 @@ async Task<(TranslationResult Result, string JobId, int Reused)> TranslateWebAi(
         budget = new PaidApiBudget((int?)previous["requests"] ?? 0, (long?)previous["tokens"] ?? 0);
         foreach (var item in items)
             if (previous["values"]?[item.Id]?.Type == JTokenType.String)
-                values[item.Id] = TranslationSafety.Validate((string)previous["values"][item.Id], item);
+                values[item.Id] = TranslationSafety.ValidateAiValue((string)previous["values"][item.Id], item);
     }
     var reused = values.Count;
     void SaveCheckpoint()
@@ -866,14 +989,14 @@ async Task<(TranslationResult Result, string JobId, int Reused)> TranslateWebAi(
     var result = await TranslationClients.TranslateAiAsync(items.Where(item => !values.ContainsKey(item.Id)).ToArray(), TranslationProviderCatalog.GetAiProvider(provider),
         endpoint, model, key, "简体中文", prompt,
         Number(body, "batch", 10, 1, 30), inputLimit,
-        Number(body, "retries", 0, 0, 2), Number(body, "timeout", 40, 5, 90), null, token, options: new AiExecutionOptions
+        0, Number(body, "timeout", 40, 5, 90), null, token, options: new AiExecutionOptions
         {
-            Reasoning = reasoning, MaxOutputTokens = Number(body, "output", 4096, 128, 16384),
+            Reasoning = reasoning, MaxOutputTokens = outputLimit,
             Budget = budget,
             MaxRequests = Number(body, "requests", 12, 1, 30),
             MaxReportedTokens = Number(body, "tokens", PaidApiBudget.DefaultTokens, 0, 500000),
             RequestDelayMs = Number(body, "delay", 400, 0, 5000),
-            JsonOutput = (bool?)body["json"] != false,
+            JsonOutput = jsonOutput,
             Glossary = glossary,
             Checkpoint = current =>
             {
@@ -913,12 +1036,17 @@ static int Number(JObject obj, string key, int fallback, int min, int max)
 static (string Group, string Id) RowKey(JObject row) => ((string)row["group"], (string)row["id"]);
 static string SelectionStamp(JObject row)
 {
-    var fields = new JArray(row["source"], row["context"], row["field"], row["manual"], row["ai"], row["machine"]);
+    var fields = new JArray(row["source"], row["context"], row["semanticKey"], row["field"], row["manual"], row["ai"], row["machine"]);
     return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fields.ToString(Formatting.None))));
 }
-static JObject SelectableRow(JObject row)
+static bool AutomaticRow(JObject row, string domain, bool ai = true) =>
+    (bool?)row["manualOnly"] != true && WorkItem(row, "check", domain).CanRequest(ai: ai);
+
+static JObject SelectableRow(JObject row, string domain)
 {
     var copy = (JObject)row.DeepClone();
+    copy["manualOnly"] = !AutomaticRow(row, domain);
+    copy["aiOnly"] = (bool)copy["manualOnly"] == false && !AutomaticRow(row, domain, false);
     copy["stamp"] = SelectionStamp(row);
     return copy;
 }
@@ -946,17 +1074,22 @@ static (JObject Edit, JObject Row)[] Select(JObject snap, JObject body, int max,
 }
 static TranslationWorkItem WorkItem(JObject row, string id, string domain)
 {
-    var field = (string)row["field"];
+    var field = (string)row["sourceField"] ?? (string)row["field"];
     // Existing snapshots already encode the enum type and member in the F12 identity.
     var enumIdentity = domain == "f12" ? ((string)row["id"])?.Split('|', 3) : null;
     var isEnum = enumIdentity is { Length: 3 } && enumIdentity[0] == "enum";
     var unit = domain == "f12" ? SettingUnit(row) : "";
+    var custom = domain == "f12" && unit.StartsWith("custom|", StringComparison.Ordinal);
+    var suffix = "|" + (string)row["source"];
+    var customKey = (string)row["entryKey"] ?? (custom && unit.Length > 7 + suffix.Length &&
+        unit.EndsWith(suffix, StringComparison.Ordinal) ? unit[7..^suffix.Length] : null);
     return new TranslationWorkItem
     {
         Id = id, PluginGuid = (string)row["group"], Field = isEnum ? "Enum" : field, Source = (string)row["source"], Context = (string)row["context"],
-        Kind = domain == "server" ? "ServerGameText" : isEnum ? "Enum" : field == "PluginName" ? "Plugin" : "Setting",
+        Kind = domain == "server" ? "ServerGameText" : isEnum ? "Enum" : field == "PluginName" ? "Plugin" : custom ? "Custom" : "Setting",
         EnumType = isEnum ? enumIdentity[1] : null, EnumMember = isEnum ? enumIdentity[2] : null,
-        EntryKey = unit.StartsWith("setting|", StringComparison.Ordinal) ? unit["setting|".Length..] : null,
+        EntryKey = unit.StartsWith("setting|", StringComparison.Ordinal) ? unit["setting|".Length..] : customKey,
+        ValueType = (string)row["valueType"], SemanticKey = (string)row["semanticKey"], GameDomain = (string)row["gameDomain"],
         OriginalSection = (string)row["section"], RelatedDescription = (string)row["descriptionHint"],
         PluginName = (string)row["name"]
     };

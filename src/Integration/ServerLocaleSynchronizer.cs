@@ -44,7 +44,7 @@ namespace ConfigurationManagerZhCn
             {
                 if (_stopWatch != null) StopListening();
                 if (enabled && ServerTranslationFeature.Capabilities?.SupportsFeature("live-sync") == true)
-                    Status = "此版本服务端可手动拉取译文";
+                    Status = "此版本服务端支持手动更新到游戏";
                 return;
             }
 
@@ -140,7 +140,7 @@ namespace ConfigurationManagerZhCn
             catch (Exception ex)
             {
                 if (!token.IsCancellationRequested && ServerTranslationFeature.IsCurrentConnection(generation))
-                    Status = "推送连接暂不可用，可手动拉取：" + ex.GetBaseException().GetType().Name;
+                    Status = "暂时收不到译文更新通知：" + ex.GetBaseException().GetType().Name;
             }
             finally
             {

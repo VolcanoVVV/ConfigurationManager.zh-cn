@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using ConfigurationManagerZhCn;
 using Newtonsoft.Json.Linq;
 
+IndexStatusCases.Run();
 typeof(BepInEx.Paths).GetProperty("PluginPath").SetValue(null, Path.Combine(Path.GetTempPath(), "cm-il2cpp-smoke-no-glossary"));
 var listener = new TcpListener(IPAddress.Loopback, 0);
 listener.Start();

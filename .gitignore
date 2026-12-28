@@ -366,4 +366,8 @@ MigrationBackup/
 FodyWeavers.xsd
 # Runtime translation metadata and private diagnostics
 /zh-cn/cache/
+/deploy-backups/
+/out/
+/releases/
+__pycache__/
 API翻译日志/

@@ -10,7 +10,7 @@ namespace ConfigurationManagerZhCn
     {
         internal const int MaxSnapshotBytes = 96 * 1024 * 1024;
         internal const int MaxDraftBytes = 2 * 1024 * 1024;
-        internal const int F12DraftVersion = 2;
+        internal const int F12DraftVersion = 3;
         internal readonly string DirectoryPath;
 
         internal WebWorkbenchFiles(string pluginPath, string serverId = null)

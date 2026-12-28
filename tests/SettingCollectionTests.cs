@@ -94,7 +94,8 @@ internal static partial class Program
             Check(plan.TotalItems == 4, "repeated snapshot items cannot inflate paid batch counts");
             var pack = new TranslationExchange(); pack.Local.AddRange(reported.CreateWorkItems());
             var response = new JObject();
-            for (var itemIndex = 0; itemIndex < pack.Local.Count; itemIndex++) response["t" + (itemIndex + 1).ToString("D4")] = pack.Local[itemIndex].Source;
+            var exchangeIds = TranslationSafety.ExchangeIds(pack.Local, false, null);
+            for (var itemIndex = 0; itemIndex < pack.Local.Count; itemIndex++) response[exchangeIds[itemIndex]] = pack.Local[itemIndex].Source;
             Check(pack.Parse(response.ToString(), true).Count == 4, "offline return mapping keeps one item per identity");
             var wrapperOne = entry("General", "Keyboard Shortcut");
             var wrapperTwo = entry("General", "Keyboard Shortcut");

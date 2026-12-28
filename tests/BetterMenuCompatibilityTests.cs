@@ -10,7 +10,7 @@ using Mono.Cecil;
 
 internal static partial class Program
 {
-    private static void CheckBetterMenuCompatibility(string assemblyPath)
+    private static void CheckBetterMenuCompatibility(string assemblyPath, params string[] dependencyPaths)
     {
         const string pluginName = "BetterBepInEx.BetterBepInExPlugin";
         const string menuName = "BetterBepInEx.MenuWindow";
@@ -39,7 +39,9 @@ internal static partial class Program
                 hook.Target + " rewrites exactly one matching call in the real DLL");
         }
 
-        using var variant = AssemblyDefinition.ReadAssembly(assemblyPath);
+        using var resolver = new DefaultAssemblyResolver();
+        foreach (var dependency in dependencyPaths) resolver.AddSearchDirectory(dependency);
+        using var variant = AssemblyDefinition.ReadAssembly(assemblyPath, new ReaderParameters { AssemblyResolver = resolver });
         var tag = variant.MainModule.GetType(pluginName).CustomAttributes.Single(attribute => attribute.AttributeType.FullName == "BepInEx.BepInPlugin");
         tag.ConstructorArguments[2] = new CustomAttributeArgument(variant.MainModule.TypeSystem.String, "1.9.172");
         var later = LoadBetterMenuVariant(variant).GetType(pluginName, true);

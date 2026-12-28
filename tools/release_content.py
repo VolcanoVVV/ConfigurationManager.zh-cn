@@ -15,14 +15,14 @@ def web_payload(version=LAYOUT_VERSION):
     legacy_launcher = (name + '.exe',) if version < LAYOUT_VERSION else ()
     return name + '/', legacy_launcher + (
         name + '.dll', name + '.deps.json', name + '.runtimeconfig.json',
-        'Newtonsoft.Json.dll', 'wwwroot/index.html', 'wwwroot/workbench.css', 'wwwroot/workbench.js',
+        'ConfigurationManager.Json.dll', 'wwwroot/index.html', 'wwwroot/workbench.css', 'wwwroot/workbench.js',
     )
 
 
 def layout(language, version=LAYOUT_VERSION):
     if language == 'zh-CN':
         paths = dict(readme='安装说明.txt', script='说明与工具/检查并补齐依赖.ps1',
-            manifest='说明与工具/依赖与构建信息.txt', payload='说明与工具/依赖备用/Newtonsoft.Json.dll',
+            manifest='说明与工具/依赖与构建信息.txt', payload='说明与工具/依赖备用/ConfigurationManager.Json.dll',
             license='说明与工具/依赖备用/许可证.md')
         historical = dict(guide='说明与工具/使用说明.md', glossary='说明与工具/术语表使用说明.md',
             selection='说明与工具/插件选择说明.md', editor='说明与工具/离线术语表编辑器/打开编辑器.html',
@@ -30,7 +30,7 @@ def layout(language, version=LAYOUT_VERSION):
         agent = '说明与工具/AI与Agent汉化指南.md'
     elif language == 'en':
         paths = dict(readme='README.txt', script='Extras/Check-Dependencies.ps1', manifest='Extras/DEPENDENCIES.txt',
-            payload='Extras/Dependencies/Newtonsoft.Json/Newtonsoft.Json.dll', license='Extras/Dependencies/Newtonsoft.Json/LICENSE.md')
+            payload='Extras/Dependencies/ConfigurationManager.Json/ConfigurationManager.Json.dll', license='Extras/Dependencies/ConfigurationManager.Json/LICENSE.md')
         historical = dict(guide='Extras/User-Guide.md', glossary='Extras/Glossary-Guide.md',
             selection='Extras/Plugin-Selection.md', editor='Extras/Glossary-Editor/index.html',
             editor_js='Extras/Glossary-Editor/glossary-editor.js')
@@ -50,8 +50,9 @@ def installation(language, runtime, version):
 
 1. 关闭游戏，确认已安装对应运行时的 ConfigurationManager。备份个人译文、术语表和 UI.json。
 2. 将本包解压到游戏根目录，与 BepInEx 合并。更新 DLL 后完整重启。
-3. 按 F12 打开「汉化工作台」。原版入口在顶部，Mono 下兼容的 BetterBepInEx 菜单在左侧显示入口。
+3. 按 F12 打开「汉化工作台」。原版入口在顶部，兼容的 BetterBepInEx 菜单在左侧显示入口。SPT 5.0 BE 可选装 BetterBepInEx 2.0.1。
    「精翻」可逐条校对，「API」和「机翻」可按插件批量运行。人工译文优先。
+   连接兼容的 SimpleTranslatorCS 后，可进入「服务端游戏文本」。本机无 Fika 时可直接开始翻译，保存后自动更新到游戏。Fika 由服主验证密钥后管理全服译文。
 4. 使用网页汉化时，先停止旧网页服务，再将独立网页工作台完整解压到游戏根目录。
    从 F12 点「打开网页」，也可双击游戏根目录的「{WEB_NAME}.exe」。需要 .NET 8 ASP.NET Core Runtime。
 
@@ -62,16 +63,18 @@ API 翻译由使用者自费。已发出的请求即使超时、取消或未得�
 排查 API 翻译时，在游戏目录「API翻译日志」中先打开「翻译总览」TXT。
 依赖报错时，关闭游戏并运行「{paths['script']}」检查。F12 本机汉化无需服务端组件。
 制作汉化、API 配置和离线术语表操作见「{paths['agent']}」。
-完整玩家与开发者手册 https://github.com/VolcanoVVV/ConfigurationManager.zh-cn/blob/{version}/README.zh-CN.md
+完整玩家与开发者手册 https://github.com/VolcanoVVV/ConfigurationManager.zh-cn/blob/2.14.2-api/README.zh-CN.md
 '''
 
 
 def web_installation():
     return f'''网页汉化工作台 · Windows
 
+面向联机投稿审核、跨页批量翻译与复杂校对。少量插件设置可直接在游戏内 F12 汉化工作台处理。
+
 1. 安装 .NET 8 ASP.NET Core Runtime，完整解压后双击根目录的「{WEB_NAME}.exe」。
 2. 默认连接 https://127.0.0.1:6969。工作台会先检测 Fika。本机无 Fika 时自动授权，检测到 Fika 时填写 SimpleTranslatorCS 的 adminKey。服务端需要正在运行。
-3. 在服务端游戏文本选择原文、翻译并校对。先保存网页草稿，再点「发布已保存草稿」。开始下一批前重新拉取原文。
+3. 在「服务端文本」选择精翻、API 或机翻，按步骤操作。校对后点「保存草稿」，再选「保存到游戏」或「发布给全服」。保存成功后会刷新可翻译文本。
 4. 若希望由 F12 一键打开，请将完整压缩包解压到游戏根目录。从 F12 导出的插件设置快照会在该安装中显示。
 
 从 2.14.0 内置网页升级时，先在旧页面点「停止本地网页服务」。已导出的草稿、回执和术语表沿用原数据目录。多插件草稿需要新版 F12 导出的快照。

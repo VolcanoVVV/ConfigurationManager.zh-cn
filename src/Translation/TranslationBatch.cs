@@ -10,13 +10,14 @@ namespace ConfigurationManagerZhCn
     {
         internal bool HasFiles;
         internal string Error;
-        internal int Total, Translated, Manual, Ai, Machine, Stale, Overlap;
+        internal int Protected, Excluded;
+        internal int Total, Translated, Manual, Ai, Machine, Stale, Overlap, Kept;
         internal readonly HashSet<string> ValidIds = new HashSet<string>(StringComparer.Ordinal);
         internal readonly HashSet<string> StoredAiIds = new HashSet<string>(StringComparer.Ordinal);
         internal readonly HashSet<string> StoredManualIds = new HashSet<string>(StringComparer.Ordinal);
-        internal string Label => Error != null ? "文件异常" : !HasFiles ? "无 JSONC" :
+        internal string Label => Error != null ? "文件异常" : Total == 0 ? "无需自动翻译" : !HasFiles ? "无 JSONC" :
             Stale > 0 ? "待核对 " + Stale : Translated == Total && Total > 0 ? "已汉化" : "部分汉化 " + Translated + "/" + Total;
-        internal string Details => Error ?? "有效译文 " + Translated + "/" + Total + "；人工 " + Manual + "；AI " + Ai + "；机翻 " + Machine +
+        internal string Details => Error ?? "已处理 " + Translated + "/" + Total + "，AI 保留原文 " + Kept + "；人工 " + Manual + "；AI " + Ai + "；机翻 " + Machine +
             "；两层重复 " + Overlap + "；过期 " + Stale + "。状态按原文基准核对，与译文层开关无关。";
     }
 
@@ -30,14 +31,28 @@ namespace ConfigurationManagerZhCn
     {
         internal readonly List<TranslationBatchTarget> Targets = new List<TranslationBatchTarget>();
         internal readonly List<string> Errors = new List<string>();
+        internal bool Chinese = true;
         internal int SelectedPlugins, ScopedItems, SkippedItems, AiOverwrites, ManualOverlaps;
         internal int TotalItems => Targets.Sum(target => target.Items.Count);
 
+        internal void LimitItems(int remaining)
+        {
+            var kept = 0;
+            foreach (var target in Targets)
+            {
+                if (remaining <= 0) break;
+                if (target.Items.Count > remaining) target.Items = target.Items.Take(remaining).ToArray();
+                remaining -= target.Items.Count;
+                kept++;
+            }
+            if (kept < Targets.Count) Targets.RemoveRange(kept, Targets.Count - kept);
+        }
+
         internal static TranslationBatchPlan Create(IEnumerable<LocalizationSnapshot> snapshots, ISet<string> selected,
             TranslationScope scope, bool ai, string profile, bool force, bool onlyMissing,
-            IDictionary<string, TranslationInventory> inventories = null)
+            IDictionary<string, TranslationInventory> inventories = null, bool chinese = true)
         {
-            var plan = new TranslationBatchPlan();
+            var plan = new TranslationBatchPlan { Chinese = chinese };
             foreach (var snapshot in snapshots.Where(snapshot => selected.Contains(snapshot.Guid)))
             {
                 plan.SelectedPlugins++;
@@ -47,7 +62,7 @@ namespace ConfigurationManagerZhCn
                 if (inventory.Error != null) { plan.Errors.Add(snapshot.PluginName + "：" + inventory.Error); continue; }
                 var scoped = snapshot.CreateWorkItems(scope);
                 plan.ScopedItems += scoped.Count;
-                var items = scoped.Where(item => !onlyMissing || !inventory.ValidIds.Contains(item.Id)).ToList();
+                var items = scoped.Where(item => item.CanRequest(chinese, ai) && (!onlyMissing || !inventory.ValidIds.Contains(item.Id))).ToList();
                 if (ai) items = JsoncLocalization.PendingAiItems(items, profile, force).ToList();
                 plan.SkippedItems += scoped.Count - items.Count;
                 plan.AiOverwrites += ai ? items.Count(item => inventory.StoredAiIds.Contains(item.Id)) : 0;
@@ -87,13 +102,16 @@ namespace ConfigurationManagerZhCn
             if (translateTitles != null)
             {
                 var titles = plan.Targets.SelectMany(target => target.Items).Where(item => item.Kind == "Plugin").ToList();
-                if (titles.Count > 0)
+                // Commit each completed title request before scheduling the next one.
+                foreach (var titleBatch in TranslationClients.BatchByInputSize(titles,
+                    checkpointSize > 0 ? Math.Min(16, checkpointSize) : 16,
+                    checkpointCharacters > 0 ? checkpointCharacters : int.MaxValue))
                 {
                     TranslationResult result;
                     try
                     {
-                        progress?.Invoke("插件标题", 0, plan.TotalItems);
-                        result = await translateTitles(titles, token).ConfigureAwait(false);
+                        progress?.Invoke("插件标题", processed, plan.TotalItems);
+                        result = await translateTitles(titleBatch, token).ConfigureAwait(false);
                         token.ThrowIfCancellationRequested();
                     }
                     catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -104,17 +122,19 @@ namespace ConfigurationManagerZhCn
                     }
                     catch (Exception ex)
                     {
-                        result = new TranslationResult();
-                        foreach (var title in titles) result.Failures[title.PluginGuid] = ex.Message;
+                        result = new TranslationResult { StopReason = ex.Message };
+                        foreach (var title in titleBatch) result.Failures[title.PluginGuid] = ex.Message;
                     }
-                    foreach (var title in titles)
+                    foreach (var title in titleBatch)
                     {
                         if (token.IsCancellationRequested) { report.Cancelled = true; break; }
                         savedTitles[title.PluginGuid] = SaveTitle(title, result, save, report, diagnostics);
+                        if (result.Values.ContainsKey(title.PluginGuid) && !savedTitles[title.PluginGuid]) stopRequested = true;
                         processed++;
                     }
-                    stopRequested = !string.IsNullOrEmpty(result.StopReason);
+                    stopRequested = stopRequested || !string.IsNullOrEmpty(result.StopReason);
                     progress?.Invoke("插件标题", processed, plan.TotalItems);
+                    if (stopRequested || report.Cancelled) break;
                 }
             }
             foreach (var target in plan.Targets)
@@ -185,6 +205,7 @@ namespace ConfigurationManagerZhCn
                     catch (Exception ex)
                     {
                         diagnostics?.Result(chunkItems, "failed", ex.Message);
+                        stopRequested = true;
                         targetFailed = true;
                         report.Failures.Add(target.Name + "：" + ex.Message);
                         processed += items.Count - chunkOffset;

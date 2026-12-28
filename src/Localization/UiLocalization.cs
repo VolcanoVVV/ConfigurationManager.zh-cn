@@ -47,6 +47,23 @@ namespace ConfigurationManagerZhCn
             return original;
         }
 
+#if IL2CPP
+        internal static IEnumerable<string> BetterMenuLanguageLines()
+        {
+            EnsureLoaded();
+            yield return "language: 简体中文";
+            yield return "code: zh";
+            // MenuLang.Padded restores spaces around count labels after looking up the trimmed key.
+            Dictionary<string, string> values;
+            lock (CacheLock) values = _betterMenu;
+            foreach (var pair in values)
+            {
+                yield return "en: " + pair.Key.Trim();
+                yield return "tr: " + pair.Value.Trim();
+            }
+        }
+#endif
+
         internal static bool HasBetterMenuText(string original)
         {
             EnsureLoaded();

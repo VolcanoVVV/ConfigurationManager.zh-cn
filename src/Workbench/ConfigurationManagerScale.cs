@@ -194,7 +194,7 @@ namespace ConfigurationManagerZhCn
             _drawing = false;
         }
 
-        private static Vector3 ScaleMouse(Vector3 value) => value / (_drawing ? _scale : RequestedScale);
+        internal static Vector3 ScaleMouse(Vector3 value) => value / (_drawing ? _scale : RequestedScale);
         private static Vector2 ScaleMouseLegacy(Vector2 value) => value / (_drawing ? _scale : RequestedScale);
 
         internal static IEnumerable<CodeInstruction> RewriteCoordinates(IEnumerable<CodeInstruction> instructions)
