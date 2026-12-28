@@ -11,6 +11,14 @@ using ConfigurationManagerZhCn;
 using Newtonsoft.Json.Linq;
 
 IndexStatusCases.Run();
+var batch = Enumerable.Range(1, 40).ToDictionary(i => "t" + i.ToString("D4"), i =>
+    TranslationWorkItem.ForSetting("BossNotifier", "Setting" + i, "DispName", "Detection Range", "Setting name"));
+var wrapped = new JObject();
+foreach (var id in batch.Keys) wrapped[id] = new JObject { ["translation"] = "检测范围" };
+var recovered = TranslationSafety.ParsePartialResponse(wrapped.ToString(), batch, "zh");
+if (recovered.Values.Count != 40 || recovered.Values.Values.Any(v => v != "检测范围"))
+    throw new Exception($"Wrapped AI batch: {recovered.Values.Count} accepted, {recovered.Failures.Count} rejected.");
+Console.WriteLine("PASS: 40 wrapped AI values recovered and validated locally.");
 typeof(BepInEx.Paths).GetProperty("PluginPath").SetValue(null, Path.Combine(Path.GetTempPath(), "cm-il2cpp-smoke-no-glossary"));
 var listener = new TcpListener(IPAddress.Loopback, 0);
 listener.Start();

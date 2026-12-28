@@ -23,11 +23,11 @@ public class S0RegressionTests
         // Match the actual ModValidator: it checks ProgramStatics.SPT_VERSION() using ISemVer.
         var semVer = new SPTarkov.Common.Semver.Implementations.SemanticVersioningSemVer();
         Assert.IsTrue(semVer.Satisfies(SPTarkov.Server.Core.Utils.ProgramStatics.SPT_VERSION(), metadata.SptVersion));
-        Assert.IsTrue(semVer.Satisfies(new SemanticVersioning.Version("5.0.0"), metadata.SptVersion));
-        Assert.IsTrue(semVer.Satisfies(new SemanticVersioning.Version("5.0.0-BLEEDINGEDGEMODS"), metadata.SptVersion));
-        Assert.IsFalse(semVer.Satisfies(new SemanticVersioning.Version("5.0.1-BLEEDINGEDGEMODS"), metadata.SptVersion));
-        Assert.IsFalse(semVer.Satisfies(new SemanticVersioning.Version("5.0.1"), metadata.SptVersion));
-        Assert.IsFalse(semVer.Satisfies(new SemanticVersioning.Version("4.1.2"), metadata.SptVersion));
+        foreach (var version in new[] { "5.0.0-0", "5.0.0-BLEEDINGEDGEMODS", "5.0.0", "5.0.1",
+                     "5.0.1-BLEEDINGEDGEMODS", "5.0.2", "5.0.3", "5.0.3-BLEEDINGEDGEMODS", "5.0.99", "5.0.100" })
+            Assert.IsTrue(semVer.Satisfies(new SemanticVersioning.Version(version), metadata.SptVersion), version);
+        foreach (var version in new[] { "4.1.2", "5.1.0-0", "5.1.0-BLEEDINGEDGEMODS", "5.1.0", "6.0.0" })
+            Assert.IsFalse(semVer.Satisfies(new SemanticVersioning.Version(version), metadata.SptVersion), version);
 #else
         Assert.IsTrue(metadata.SptVersion.IsSatisfied(new SemanticVersioning.Version("4.1.2"), false));
         Assert.IsFalse(metadata.SptVersion.IsSatisfied(new SemanticVersioning.Version("5.0.0-BLEEDINGEDGEMODS"), false));

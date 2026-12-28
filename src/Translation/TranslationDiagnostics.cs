@@ -300,6 +300,7 @@ namespace ConfigurationManagerZhCn
             if (reason.StartsWith("AI 译文 JSON 语法错误", StringComparison.Ordinal)) return "译文 JSON 语法错误或截断";
             if (reason.StartsWith("AI 译文 JSON 有重复 ID", StringComparison.Ordinal)) return "译文 ID 重复";
             if (reason.StartsWith("AI 译文 JSON 缺少 ID", StringComparison.Ordinal)) return "译文 ID 缺失";
+            if (reason.StartsWith("AI 译文对象格式不符", StringComparison.Ordinal)) return "译文对象格式不符";
             if (reason.StartsWith("AI 译文 JSON 的值不是字符串", StringComparison.Ordinal)) return "译文值不是字符串";
             if (reason.StartsWith("AI 译文 JSON 顶层", StringComparison.Ordinal) ||
                 reason.StartsWith("AI 接口响应缺少文本", StringComparison.Ordinal) ||

@@ -352,10 +352,31 @@ internal static class ServerTranslationProviders
                 var token = "t" + (index + 1).ToString("D4");
                 if (duplicates.Contains(token) || !translated.RootElement.TryGetProperty(token, out var value)) continue;
                 var entry = entries[index];
-                var keep = value.ValueKind == JsonValueKind.Object && value.EnumerateObject().Count() == 1 &&
-                    value.TryGetProperty("action", out var action) && action.ValueKind == JsonValueKind.String && action.GetString() == "keep";
-                if (!keep && value.ValueKind != JsonValueKind.String) continue;
-                var text = keep ? entry.English : value.GetString() ?? string.Empty;
+                var keep = false;
+                string text;
+                if (value.ValueKind == JsonValueKind.Object)
+                {
+                    var wrapper = new AiReplyObject();
+                    foreach (var field in value.EnumerateObject())
+                        wrapper.Add(field.Name, field.Value.ValueKind == JsonValueKind.String ? field.Value.GetString()! : string.Empty);
+                    var kind = wrapper.Resolve(out text);
+                    if (kind is AiReplyKind.Skip or AiReplyKind.Invalid)
+                    {
+                        var reason = kind == AiReplyKind.Skip ? "AI 未能确定含义，已跳过。" :
+                            $"AI 译文对象格式不符：{token}（{value.EnumerateObject().Count()} 个字段）。请让模型直接返回译文字符串。";
+                        foreach (var copy in copies[entry.Id]) diagnostics?.Result(copy.Id, "failed", reason);
+                        continue;
+                    }
+                    keep = kind == AiReplyKind.Keep;
+                    if (keep) text = entry.English;
+                }
+                else if (value.ValueKind == JsonValueKind.String) text = value.GetString()!;
+                else
+                {
+                    foreach (var copy in copies[entry.Id]) diagnostics?.Result(copy.Id, "failed",
+                        $"AI 译文 JSON 的值不是字符串：{token}（{value.ValueKind}）");
+                    continue;
+                }
                 // An ordinary echo is not a keep decision.
                 if (!keep && string.Equals(text.Trim(), entry.English.Trim(), StringComparison.OrdinalIgnoreCase)) continue;
                 if (!TranslationFoundation.TextEligibility.PreservesChinese(entry.English, text)) continue;
@@ -782,7 +803,12 @@ internal static class ServerTranslationJobs
                     {
                         try
                         {
-                            if (!translations.TryGetValue(entry.Id, out var value)) throw new InvalidDataException("接口遗漏 ID。");
+                            if (!translations.TryGetValue(entry.Id, out var value))
+                            {
+                                diagnostics.MissingResult(entry.Id);
+                                lock (Sync) _rejected++;
+                                continue;
+                            }
                             var keep = mode == "ai" && value == entry.English;
                             accepted.Add(new WorkbenchSaveEntry { Id = entry.Id, Source = entry.English, KeepOriginal = keep,
                                 Translation = ServerTranslationValidation.Validate(entry.English, value, keep) });

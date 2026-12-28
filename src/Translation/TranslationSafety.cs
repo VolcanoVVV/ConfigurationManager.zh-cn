@@ -271,18 +271,28 @@ namespace ConfigurationManagerZhCn
                 {
                     if (duplicates.Contains(pair.Key))
                         throw new TranslationValidationException("AI 译文 JSON 有重复 ID：" + pair.Key);
-                    if (returned.TryGetValue(pair.Key, out var response) && response is JObject decision &&
-                        decision.Count == 1 && decision["action"]?.Type == JTokenType.String)
+                    if (!returned.TryGetValue(pair.Key, out var response))
+                        throw new TranslationValidationException("AI 译文 JSON 缺少 ID：" + pair.Key);
+                    string text;
+                    if (response is JObject decision)
                     {
-                        var action = (string)decision["action"];
-                        if (action == "skip") throw new TranslationValidationException("AI 未能确定含义，已跳过。");
-                        if (action == "keep")
+                        var wrapper = new AiReplyObject();
+                        foreach (var field in decision.Properties())
+                            wrapper.Add(field.Name, field.Value.Type == JTokenType.String ? (string)field.Value : string.Empty);
+                        var kind = wrapper.Resolve(out text);
+                        if (kind == AiReplyKind.Skip) throw new TranslationValidationException("AI 未能确定含义，已跳过。");
+                        if (kind == AiReplyKind.Keep)
                         {
                             result.Values[pair.Value.Id] = pair.Value.Source;
                             continue;
                         }
+                        if (kind == AiReplyKind.Invalid)
+                            throw new TranslationValidationException("AI 译文对象格式不符：" + pair.Key +
+                                "（" + decision.Count + " 个字段）。请让模型直接返回译文字符串。");
                     }
-                    var value = ValidateResponseEntry(returned, pair.Key, pair.Value);
+                    else if (response.Type == JTokenType.String) text = (string)response;
+                    else throw new TranslationValidationException("AI 译文 JSON 的值不是字符串：" + pair.Key + "（" + response.Type + "）");
+                    var value = Validate(text, pair.Value);
                     if (value == pair.Value.Source && !CanKeepLabel(pair.Value, value.Trim()))
                         throw new TranslationValidationException("AI 复述了原文，没有明确选择保留。");
                     if (chinese && !TranslationFoundation.TextEligibility.PreservesChinese(pair.Value.Source, value))

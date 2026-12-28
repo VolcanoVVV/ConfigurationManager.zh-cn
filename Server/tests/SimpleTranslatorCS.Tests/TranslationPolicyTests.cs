@@ -169,6 +169,33 @@ public class TranslationPolicyTests
         await Wait(); Assert.AreEqual(2, calls); Assert.AreEqual(0, _chinese.Count); Assert.AreEqual(2, TranslationWorkbench.JobCatalog().Entries.Count);
     }
 
+    [TestMethod] public async Task WrappedTranslationsUseOnlyUnambiguousStringsInOneRequest()
+    {
+        var entries = Enumerable.Range(1, 10).Select(i => new WorkbenchCatalogEntry
+        {
+            Id = "entry" + i, English = "Item " + i, Chinese = "", Domain = "item",
+            Origin = "base", SourceGroup = "base-game", SourceGroupName = "base"
+        }).ToArray();
+        var calls = 0;
+        const string content = """
+            {"t0001":{"translation":"物品 1"},"t0002":{"text":"物品 2"},"t0003":{"translatedText":"物品 3"},
+             "t0004":{"action":"translate","value":"物品 4"},"t0005":{"action":"skip"},"t0006":{"text":true},
+             "t0007":{"translation":"甲","text":"乙"},"t0008":{"action":"keep","text":"丙"},
+             "t0009":{"text":"甲","text":"乙"},"t0010":{"text":"Item 10"}}
+            """;
+        ServerTranslationProviders.SendOverride = (_, _) =>
+        {
+            calls++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(
+                JsonSerializer.Serialize(new { choices = new[] { new { message = new { content } } } })) });
+        };
+        var result = await ServerTranslationProviders.TranslateAsync("ai", entries, ServerTranslationProviders.Load().Config,
+            new() { AiApiKey = "fixture" }, CancellationToken.None);
+        Assert.AreEqual(1, calls);
+        Assert.AreEqual(4, result.Count);
+        for (var i = 1; i <= 4; i++) Assert.AreEqual("物品 " + i, result["entry" + i]);
+    }
+
     [TestMethod] public async Task ExplicitKeepSurvivesCatalogRefreshWithoutAnotherPaidJob()
     {
         var calls = 0;

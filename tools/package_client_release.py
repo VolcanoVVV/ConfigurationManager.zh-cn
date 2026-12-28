@@ -263,7 +263,7 @@ def web_package(output: Path) -> Path:
     destination = output / f'网页汉化工作台-{version}-Windows.zip'
     files = {**payload,
              CONTENT.WEB_NAME + '.exe': (WEB_DIST / 'launcher' / (CONTENT.WEB_NAME + '.exe')).read_bytes(),
-             '网页工作台安装说明.txt': CONTENT.web_installation().encode('utf-8-sig'),
+             '网页工作台安装说明.txt': CONTENT.web_installation(version).encode('utf-8-sig'),
              CONTENT.WEB_INSTALL_DIR + 'eft.zh-CN.example.tsv': (ROOT / 'zh-cn/glossary/eft.zh-CN.example.tsv').read_bytes(),
              CONTENT.WEB_INSTALL_DIR + '说明与工具/ConfigurationManager.Json-许可证.md': (DEPENDENCY.parent / 'LICENSE.md').read_bytes()}
     with tempfile.TemporaryDirectory(prefix='.web-package-', dir=output) as folder:

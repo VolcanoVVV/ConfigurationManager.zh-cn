@@ -60,9 +60,8 @@ public record ModMetadata : IModMetadata
     public List<string>? Contributors { get; init; }
     public SemanticVersioning.Version Version { get; init; } = new(ModInfo.Version);
 #if SPT50
-    // Some 5.0 BE hosts expose 5.0.0 to ModValidator while their assembly has a BE suffix.
-    // Accept both representations of 5.0.0, without extending the range to later patch versions.
-    public SemanticVersioning.Range SptVersion { get; init; } = new(">=5.0.0-0 <=5.0.0");
+    // Include all 5.0 patches and BE builds. The -0 upper bound also excludes 5.1 prereleases.
+    public SemanticVersioning.Range SptVersion { get; init; } = new(">=5.0.0-0 <5.1.0-0");
 #else
     public SemanticVersioning.Range SptVersion { get; init; } = new("~4.1.0");
 #endif

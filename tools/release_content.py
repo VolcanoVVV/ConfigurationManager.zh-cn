@@ -63,12 +63,12 @@ API 翻译由使用者自费。已发出的请求即使超时、取消或未得�
 排查 API 翻译时，在游戏目录「API翻译日志」中先打开「翻译总览」TXT。
 依赖报错时，关闭游戏并运行「{paths['script']}」检查。F12 本机汉化无需服务端组件。
 制作汉化、API 配置和离线术语表操作见「{paths['agent']}」。
-完整玩家与开发者手册 https://github.com/VolcanoVVV/ConfigurationManager.zh-cn/blob/2.14.2-api/README.zh-CN.md
+完整玩家与开发者手册 https://github.com/VolcanoVVV/ConfigurationManager.zh-cn/blob/master/README.zh-CN.md
 '''
 
 
-def web_installation():
-    return f'''网页汉化工作台 · Windows
+def web_installation(version):
+    return f'''网页汉化工作台 {version} · Windows
 
 面向联机投稿审核、跨页批量翻译与复杂校对。少量插件设置可直接在游戏内 F12 汉化工作台处理。
 

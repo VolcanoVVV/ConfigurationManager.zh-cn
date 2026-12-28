@@ -17,7 +17,7 @@
 | SPT 4.1.x | 文件名含 `SPT-4.1` | Mono |
 | SPT 5.0 BE | 文件名含 `SPT-5.0be`，核对 BE 构建 | IL2CPP |
 
-如果 5.0 BE 报本 Mod 的目标范围为 `>=5.0.0-0 <5.0.0` 并拒载，请使用 **2026-11-30 的 5.0 BE 兼容修正版**。部分 BE 构建向加载器报告 `5.0.0`，修正版兼容这一表示及带预发布后缀的 `5.0.0`，Mod 版本仍是 1.5.0。停止服务端后替换 `SPT_Runtime/user/mods/Volcano-SimpleTranslator/SimpleTranslatorCS.dll`，保留现有配置和译文，再重启。
+如果 5.0.x 因旧版的目标版本范围拒载，请停服后用 **5.0.x 兼容补丁** 替换 `SPT_Runtime/user/mods/Volcano-SimpleTranslator/SimpleTranslatorCS.dll`，保留配置和译文，再重启。Mod 版本仍为 1.5.0，新的范围 `>=5.0.0-0 <5.1.0-0` 包含 5.0.x 正式版和 BE，排除 5.1.0 及其预发布版。
 
 ### 安装和升级
 

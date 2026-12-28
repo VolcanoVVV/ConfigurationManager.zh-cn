@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Net.Http;
 using System.Reflection;
 using System.Threading;
@@ -18,6 +19,7 @@ internal static partial class Program
         Check(pack.Prompt().Contains(id) && !pack.Prompt().Contains(item.PluginGuid), "web prompt uses temporary IDs, excludes credentials and local paths");
         Check(pack.Parse("```json\n{\"" + id + "\":\"使用 {0} 与 F1\"}\n```", false)[item.Id] == "使用 {0} 与 F1", "web JSON round trip validates protected markers");
         Reject(() => pack.Parse("{\"" + id + "\":\"使用 F1\"}", false), "web import rejects changed placeholders");
+        Reject(() => pack.Parse("{\"" + id + "\":{\"translation\":\"使用 {0} 与 F1\"}}", false), "clipboard remains string-only");
         Reject(() => pack.Parse("{\"t0002\":\"译文\"}", false), "web import rejects invented IDs");
         Reject(() => pack.Parse("{\"" + id + "\":\"甲\",\"" + id + "\":\"乙\"}", false), "web import rejects duplicate JSON keys");
         Reject(() => pack.Parse("{\"" + id + "\":\"Use {0} with F1\"}", false), "web echo needs intentional retain-original action");
@@ -79,6 +81,29 @@ internal static partial class Program
             var kept = await TranslationClients.TranslateAiAsync(new[] { items[0] }, fixture, server.Url, "model", "", "zh", "decide", 10, 12000, 3, 10, null, CancellationToken.None);
             Check(server.Requests.Count - before == 1 && judged.Values[items[0].Id] == items[0].Source && kept.Values.Count == 1 &&
                 judged.Failures.ContainsKey(items[1].Id), "AI keep caches, skip remains pending, no separate classification request");
+            var batch = Enumerable.Range(1, 40).Select(n => Item("Detection Range " + n, "Setting" + n)).ToArray();
+            var reply = new JObject();
+            for (var n = 1; n <= batch.Length; n++)
+                reply["t" + n.ToString("D4")] = new JObject { ["translation"] = "检测范围 " + n };
+            server.Reply = _ => (200, new JObject { ["choices"] = new JArray(new JObject { ["message"] = new JObject {
+                ["content"] = reply.ToString() } }) }.ToString());
+            before = server.Requests.Count;
+            var recovered = await TranslationClients.TranslateAiAsync(batch, fixture, server.Url, "deepseek-flash", "", "zh",
+                "wrapped", 40, 12000, 3, 10, null, CancellationToken.None, options: new AiExecutionOptions { RequestDelayMs = 0 });
+            Check(server.Requests.Count == before + 1 && recovered.StopReason == null && recovered.Failures.Count == 0 &&
+                batch.Select((row, i) => recovered.Values[row.Id] == "检测范围 " + (i + 1)).All(ok => ok),
+                "one 40-item response recovers all wrappers without extra billing");
+            var system = (string)JObject.Parse(server.Requests[before].Body)["messages"][0]["content"];
+            Check(system.Contains("\"t0001\":\"快捷键\"") && system.Contains("\"action\":\"keep\"") &&
+                system.Contains("\"action\":\"skip\""), "ordinary translations and both exceptions appear in one example");
+            reply.RemoveAll();
+            reply["t0001"] = new JObject { ["private-key"] = "private-value" };
+            before = server.Requests.Count;
+            var invalid = await TranslationClients.TranslateAiAsync(items, fixture, server.Url, "model", "", "zh",
+                "unsafe-object", 1, 12000, 3, 10, null, CancellationToken.None, options: new AiExecutionOptions { RequestDelayMs = 0 });
+            Check(server.Requests.Count == before + 1 && invalid.StopReason != null && invalid.Values.Count == 0 &&
+                invalid.Failures[items[0].Id].Contains("1 个字段") && !invalid.Failures[items[0].Id].Contains("private"),
+                "unknown wrappers stop paid requests without exposing keys or values");
             server.Reply = request => ((JArray)JObject.Parse((string)JObject.Parse(request.Body)["messages"][1]["content"])["items"]).Count > 1
                 ? (413, "too large") : goodReply(request);
             before = server.Requests.Count;

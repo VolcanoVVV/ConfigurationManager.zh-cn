@@ -327,6 +327,23 @@ internal static partial class Program
         Reject(() => TranslationSafety.ParseResponse("{\"t0001\":\"甲\",\"extra\":\"乙\"}", ids), "extra IDs rejected");
         Reject(() => TranslationSafety.ParseResponse("{}", ids), "missing IDs rejected");
         Reject(() => TranslationSafety.ParseResponse("{\"t0001\":123}", ids), "non-string rejected");
+        Reject(() => TranslationSafety.ParseResponse("{\"t0001\":{\"text\":\"启用功能\"}}", ids), "strict import rejects wrapped text");
+        foreach (var candidate in new[] { "{\"text\":\"启用功能\"}", "{\"translatedText\":\"启用功能\"}",
+            "{\"action\":\"translate\",\"value\":\"启用功能\"}", "{\"translation\":\"启用功能\",\"action\":\"translate\"}" })
+            Check(TranslationSafety.ParsePartialResponse("{\"t0001\":" + candidate + "}", ids).Values[item.Id] == "启用功能",
+                "unambiguous string wrapper " + candidate);
+        foreach (var candidate in new[] { "null", "false", "[]", "{}", "{\"value\":\"启用功能\"}",
+            "{\"text\":123}", "{\"translation\":true}", "{\"text\":{\"text\":\"启用功能\"}}",
+            "{\"action\":\"keep\",\"text\":\"启用功能\"}", "{\"action\":\"skip\",\"translation\":\"启用功能\"}",
+            "{\"text\":\"甲\",\"translation\":\"乙\"}", "{\"translation\":\"\"}", "{\"text\":\"Enable feature\"}" })
+            Check(TranslationSafety.ParsePartialResponse("{\"t0001\":" + candidate + "}", ids).Failures.ContainsKey(item.Id),
+                "unsafe or echo wrapper rejected " + candidate);
+        Reject(() => TranslationSafety.ParsePartialResponse("{\"t0001\":{\"text\":\"甲\",\"text\":\"乙\"}}", ids),
+            "duplicate nested fields never take the last value");
+        var mixed = TranslationSafety.ParsePartialResponse("{\"t0001\":{\"translation\":\"启用功能\"},\"t0002\":{\"text\":\"丢失\"}}",
+            new Dictionary<string, TranslationWorkItem> { ["t0001"] = item, ["t0002"] = Item("Use {0}", "Protected") });
+        Check(mixed.Values.Count == 1 && mixed.Values.ContainsKey(item.Id) && mixed.Failures.Values.Single().Contains("占位符"),
+            "wrapper recovery preserves neighbouring results and marker checks");
         var entries = new Dictionary<string, TranslationWorkItem>
         {
             ["t0001"] = item, ["t0002"] = Item(key: "Duplicate"), ["t0003"] = Item(key: "Missing"),

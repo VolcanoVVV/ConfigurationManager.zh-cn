@@ -1,6 +1,6 @@
 # ConfigurationManager.zh-cn 汉化工作台
 
-[下载 API 翻译版](https://github.com/VolcanoVVV/ConfigurationManager.zh-cn/releases/tag/2.14.2-api) · [本次更新和选包说明](docs/RELEASE_NOTES_2.14.2-api.zh-CN.md)
+[2.14.3 更新说明](docs/RELEASE_NOTES_2.14.3.zh-CN.md) · [下载已发布版本](https://github.com/VolcanoVVV/ConfigurationManager.zh-cn/releases)
 
 本仓库统一维护 F12 客户端、[SimpleTranslatorCS 服务端](Server/README.md) 和网页工作台。各组件保留原有安装位置，可独立部署和升级。
 

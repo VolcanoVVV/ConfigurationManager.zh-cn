@@ -4,6 +4,40 @@ using System.Collections.Generic;
 
 namespace TranslationFoundation
 {
+    internal enum AiReplyKind { Invalid, Translation, Keep, Skip }
+
+    // Feed only direct JSON properties. A non-string property invalidates the whole
+    // object. Never guess between two candidates or take the last duplicate.
+    internal struct AiReplyObject
+    {
+        private string _action, _field, _text;
+        private bool _invalid;
+
+        internal void Add(string name, string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) { _invalid = true; return; }
+            if (name == "action" && _action == null) _action = value;
+            else if (_field == null && (name == "translation" || name == "translatedText" || name == "text" || name == "value"))
+            {
+                _field = name;
+                _text = value;
+            }
+            else _invalid = true;
+        }
+
+        internal AiReplyKind Resolve(out string text)
+        {
+            text = string.Empty;
+            if (_invalid) return AiReplyKind.Invalid;
+            if (_field == null)
+                return _action == "keep" ? AiReplyKind.Keep : _action == "skip" ? AiReplyKind.Skip : AiReplyKind.Invalid;
+            // A bare "value" can be a config value. Only accept it with an explicit translation action.
+            if (_action != "translate" && (_action != null || _field == "value")) return AiReplyKind.Invalid;
+            text = _text;
+            return AiReplyKind.Translation;
+        }
+    }
+
     internal static class TranslationRequestPolicy
     {
         internal const string Version = "translation-policy-v2";

@@ -106,6 +106,13 @@ internal sealed class ServerJobDiagnostics
 
     internal void Phase(string phase) { lock (_sync) _detail = Clean(phase); }
 
+    internal void MissingResult(string id)
+    {
+        lock (_sync)
+            if (_rows.TryGetValue(id, out var row) && row.State != "failed")
+                Result(id, "failed", "接口遗漏 ID。");
+    }
+
     internal void Result(string id, string state, string reason = "")
     {
         lock (_sync) if (_rows.TryGetValue(id, out var row)) { row.State = state; row.Reason = Clean(reason); }
